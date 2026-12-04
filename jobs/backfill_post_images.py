@@ -16,7 +16,7 @@
 после прогона.
 
 Требования:
-- Бот должен быть жив и состоять в канале TELEGRAM_POSTS_CHANNEL.
+- Бот должен быть жив и состоять в канале SUBSCRIBER_CHANNEL.
 - Исходное сообщение поста не должно быть удалено из канала — тогда для
   него copy_message вернёт ошибку и запись останется без картинки.
 - Задан ADMIN_TELEGRAM_IDS (используем первого администратора).
@@ -65,7 +65,7 @@ async def run_backfill(bot: Bot) -> dict:
         try:
             copied = await bot.copy_message(
                 chat_id=config.NOTIFY_ADMIN_TELEGRAM_ID,
-                from_chat_id=f"@{config.TELEGRAM_POSTS_CHANNEL}",
+                from_chat_id=f"@{config.SUBSCRIBER_CHANNEL}",
                 message_id=post_id,
             )
             photo = copied.photo[-1] if copied.photo else None

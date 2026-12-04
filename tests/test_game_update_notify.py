@@ -32,7 +32,7 @@ async def test_new_release_is_sent_and_recorded(monkeypatch):
          patch("jobs.game_update_notify.bot_settings.set_str", AsyncMock()) as mock_set:
         result = await check_and_notify(bot)
 
-    bot.send_message.assert_awaited_once_with("-100200", "text")
+    bot.send_message.assert_awaited_once_with("-100200", "text", message_thread_id=None)
     mock_set.assert_awaited_once_with("game_update_last_sent_url", release["url"])
     assert result == {"sent": True, "release": "v1.2.3"}
 
@@ -98,7 +98,7 @@ async def test_bad_html_falls_back_to_plain_text_and_marks_sent(monkeypatch):
         result = await check_and_notify(bot)
 
     assert bot.send_message.await_args_list[1].args == ("-100200", "a <b>")
-    assert bot.send_message.await_args_list[1].kwargs == {"parse_mode": None}
+    assert bot.send_message.await_args_list[1].kwargs == {"parse_mode": None, "message_thread_id": None}
     mock_set.assert_awaited_once_with("game_update_last_sent_url", release["url"])
     assert result["sent"] is True
 

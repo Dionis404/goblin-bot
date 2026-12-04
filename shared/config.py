@@ -28,8 +28,14 @@ DB_NAME = os.environ.get("DB_NAME", "sfl")
 DB_USER = os.environ.get("DB_USER", "goblin")
 DB_PASSWORD = os.environ.get("DB_PASSWORD")
 
-# Канал, посты которого зеркалируются в telegram_posts (без @)
-TELEGRAM_POSTS_CHANNEL = os.environ.get("TELEGRAM_POSTS_CHANNEL", "URGSFL")
+# --- Канал для мониторинга подписок (подписки/отписки, статистика) ---
+SUBSCRIBER_CHANNEL = os.environ.get("SUBSCRIBER_CHANNEL", "URGSFL").strip().lstrip("@") or None
+
+# --- Чат с темами: репосты из канала ---
+REPOST_CHAT_ID = int(os.environ.get("REPOST_CHAT_ID", "").strip()) if os.environ.get("REPOST_CHAT_ID", "").strip() else None
+REPOST_YAKKAMON_TOPIC_ID = int(os.environ.get("REPOST_YAKKAMON_TOPIC_ID", "0") or "0") or None
+REPOST_GOBINCODEX_TOPIC_ID = int(os.environ.get("REPOST_GOBINCODEX_TOPIC_ID", "0") or "0") or None
+REPOST_SUNFLOWERLAND_TOPIC_ID = int(os.environ.get("REPOST_SUNFLOWERLAND_TOPIC_ID", "0") or "0") or None
 
 # --- SFL API ---
 SFL_API_BASE = os.environ.get("SFL_API_BASE", "https://api.sunflower-land.com")
@@ -116,9 +122,9 @@ JOIN_VERIFY_CHAT_ID = int(os.environ["JOIN_VERIFY_CHAT_ID"]) if os.environ.get("
 # Ссылка на правила чата на сайте
 CHAT_RULES_URL = os.environ.get("CHAT_RULES_URL", "").strip() or None
 # Канал (без @), подписка на который обязательна для вступления. По умолчанию —
-# тот же канал, что зеркалируется в telegram_posts. Бот должен быть его админом,
-# иначе Telegram не отдаёт статус участника. Пусто и без TELEGRAM_POSTS_CHANNEL —
+# тот же канал, что для мониторинга подписок. Бот должен быть его админом,
+# иначе Telegram не отдаёт статус участника. Пусто и без SUBSCRIBER_CHANNEL —
 # проверка подписки выключена.
 REQUIRED_CHANNEL = (
-    os.environ.get("REQUIRED_CHANNEL", "").strip().lstrip("@") or TELEGRAM_POSTS_CHANNEL or None
+    os.environ.get("REQUIRED_CHANNEL", "").strip().lstrip("@") or SUBSCRIBER_CHANNEL or None
 )

@@ -467,7 +467,7 @@ async def subscriber_notify_toggle(message: Message):
     if arg not in ("on", "off"):
         enabled = await bot_settings.get_bool(SUBSCRIBER_NOTIFY_KEY, default=True)
         await message.answer(
-            f"Уведомления о подписке/отписке от @{config.TELEGRAM_POSTS_CHANNEL}: "
+            f"Уведомления о подписке/отписке от @{config.SUBSCRIBER_CHANNEL}: "
             f"<b>{'включены' if enabled else 'выключены'}</b>.\n"
             f"Переключить: /subscriber_notify on|off"
         )
@@ -476,7 +476,7 @@ async def subscriber_notify_toggle(message: Message):
     await bot_settings.set_bool(SUBSCRIBER_NOTIFY_KEY, arg == "on")
     await message.answer(
         f"{'✅ Включил' if arg == 'on' else '🔕 Выключил'} уведомления о подписке/отписке "
-        f"от @{config.TELEGRAM_POSTS_CHANNEL}."
+        f"от @{config.SUBSCRIBER_CHANNEL}."
     )
 
 
