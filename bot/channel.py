@@ -103,6 +103,15 @@ async def handle_channel_post(message: Message):
             message_id=message.message_id,
             message_thread_id=topic_id,
         )
-        log.info("Репост поста #%s в тему %s (id=%s)", message.message_id, topic_id, fwd.message_id)
+        # Закрепляем пересланное сообщение в теме (если бот имеет право)
+        try:
+            await message.bot.pin_chat_message(
+                chat_id=config.REPOST_CHAT_ID,
+                message_id=fwd.message_id,
+                message_thread_id=topic_id,
+            )
+            log.info("Репост поста #%s в тему %s (id=%s, закреплено)", message.message_id, topic_id, fwd.message_id)
+        except Exception:
+            log.warning("Не удалось закрепить репост поста #%s в теме %s", message.message_id, topic_id)
     except Exception:
         log.exception("Ошибка репоста поста #%s в тему %s", message.message_id, topic_id)
