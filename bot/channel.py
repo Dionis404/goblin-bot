@@ -93,6 +93,7 @@ async def handle_channel_post(message: Message):
     # Репост в тему форума
     topic_id = _resolve_topic(text)
     if topic_id is None:
+        log.warning("Репост пропущен: REPOST_CHAT_ID=%s, topic_id=%s", config.REPOST_CHAT_ID, topic_id)
         return
 
     try:
@@ -102,12 +103,6 @@ async def handle_channel_post(message: Message):
             message_id=message.message_id,
             message_thread_id=topic_id,
         )
-        # Закрепляем пересланное сообщение в теме
-        await message.bot.pin_chat_message(
-            chat_id=config.REPOST_CHAT_ID,
-            message_id=fwd.message_id,
-            message_thread_id=topic_id,
-        )
-        log.info("Репост поста #%s в тему %s (id=%s, закреплено)", message.message_id, topic_id, fwd.message_id)
+        log.info("Репост поста #%s в тему %s (id=%s)", message.message_id, topic_id, fwd.message_id)
     except Exception:
         log.exception("Ошибка репоста поста #%s в тему %s", message.message_id, topic_id)
