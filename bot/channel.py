@@ -1,9 +1,17 @@
-"""Приём постов канала @URGSFL через long-polling (channel_post) и запись в telegram_posts.
+"""Приём постов канала @URGSFL через long-polling (channel_post), запись в telegram_posts и репост в темы чата.
 
 Раньше эту работу делал вебхук на сайте goblincodex — он конфликтовал с polling
 этого бота (TelegramConflictError), поэтому перенесён сюда.
+
+Теперь посты канала репостятся в темы форума чата по хештегу:
+  #yakkamon         → Yakkamon topic
+  #goblincodex      → GoblinCodex topic
+  #sunflowerland    → SunflowerLand topic
+  несколько хештегов → приоритет: yakkamon > goblincodex > sunflowerland
+  без хештега       → репост в тему SunflowerLand (fallback)
 """
 import logging
+import re
 
 from aiogram import F, Router
 from aiogram.types import Message
@@ -13,7 +21,35 @@ from shared import config, telegram_posts
 router = Router()
 log = logging.getLogger(__name__)
 
-router.channel_post.filter(F.chat.username == config.TELEGRAM_POSTS_CHANNEL)
+router.channel_post.filter(F.chat.username == config.SUBSCRIBER_CHANNEL)
+
+# Порядок приоритета: первый совпавший хештег определяет тему
+_HASHTAG_PRIORITY = ["yakkamon", "goblincodex", "sunflowerland"]
+_HASHTAG_RE = re.compile(r"#(" + "|".join(_HASHTAG_PRIORITY) + r")\b", re.IGNORECASE)
+
+
+def _resolve_topic(text: str) -> int | None:
+    """
+    Возвращает message_thread_id (topic_id) чата для репоста.
+    Приоритет хештегов: yakkamon > goblincodex > sunflowerland.
+    Если хештегов нет — fallback в тему SunflowerLand.
+    """
+    if config.REPOST_CHAT_ID is None:
+        return None
+
+    match = _HASHTAG_RE.search(text)
+    if match:
+        tag = match.group(1).lower()
+        if tag == "yakkamon" and config.REPOST_YAKKAMON_TOPIC_ID:
+            return config.REPOST_YAKKAMON_TOPIC_ID
+        if tag == "goblincodex" and config.REPOST_GOBINCODEX_TOPIC_ID:
+            return config.REPOST_GOBINCODEX_TOPIC_ID
+        if tag == "sunflowerland" and config.REPOST_SUNFLOWERLAND_TOPIC_ID:
+            return config.REPOST_SUNFLOWERLAND_TOPIC_ID
+        # Хештег есть, но тема не настроена — игнорируем
+
+    # Fallback — тема SunflowerLand
+    return config.REPOST_SUNFLOWERLAND_TOPIC_ID
 
 
 @router.channel_post()
@@ -53,3 +89,19 @@ async def handle_channel_post(message: Message):
         log.info("Сохранён пост канала #%s (%s)", message.message_id, message.date)
     except Exception:
         log.exception("Ошибка сохранения поста канала #%s", message.message_id)
+
+    # Репост в тему форума
+    topic_id = _resolve_topic(text)
+    if topic_id is None:
+        return
+
+    try:
+        await message.bot.copy_message(
+            chat_id=config.REPOST_CHAT_ID,
+            from_chat_id=message.chat.id,
+            message_id=message.message_id,
+            message_thread_id=topic_id,
+        )
+        log.info("Репост поста #%s в тему %s", message.message_id, topic_id)
+    except Exception:
+        log.exception("Ошибка репоста поста #%s в тему %s", message.message_id, topic_id)

@@ -45,9 +45,12 @@ async def _send(bot: Bot, text: str) -> None:
     Если и так не принял — сдаётся: ошибка в содержимом, повтор не поможет,
     а вечный ретрай раз в минуту только засоряет логи.
     """
+    thread_id = config.REPOST_SUNFLOWERLAND_TOPIC_ID
     for chunk in split_message(text):
         try:
-            await bot.send_message(config.GAME_UPDATE_NOTIFY_CHAT_ID, chunk)
+            await bot.send_message(
+                config.GAME_UPDATE_NOTIFY_CHAT_ID, chunk, message_thread_id=thread_id
+            )
             continue
         except TelegramBadRequest:
             log.warning("Telegram не принял HTML-уведомление о версии игры, шлю без разметки",
@@ -55,7 +58,10 @@ async def _send(bot: Bot, text: str) -> None:
 
         try:
             await bot.send_message(
-                config.GAME_UPDATE_NOTIFY_CHAT_ID, html.unescape(chunk), parse_mode=None
+                config.GAME_UPDATE_NOTIFY_CHAT_ID,
+                html.unescape(chunk),
+                parse_mode=None,
+                message_thread_id=thread_id,
             )
         except TelegramBadRequest:
             log.exception("Не удалось отправить уведомление о версии игры даже без разметки — пропускаю")

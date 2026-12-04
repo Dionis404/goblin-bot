@@ -15,7 +15,7 @@ from shared.text import esc
 router = Router()
 log = logging.getLogger(__name__)
 
-router.chat_member.filter(F.chat.username == config.TELEGRAM_POSTS_CHANNEL)
+router.chat_member.filter(F.chat.username == config.SUBSCRIBER_CHANNEL)
 
 SETTING_KEY = "subscriber_notify_enabled"
 
@@ -44,9 +44,9 @@ async def handle_chat_member_update(update: ChatMemberUpdated):
     new_status = update.new_chat_member.status
 
     if old_status not in SUBSCRIBED_STATUSES and new_status in SUBSCRIBED_STATUSES:
-        text = f"➕ Новый подписчик канала @{config.TELEGRAM_POSTS_CHANNEL}: {_display_name(update)}"
+        text = f"➕ Новый подписчик канала @{config.SUBSCRIBER_CHANNEL}: {_display_name(update)}"
     elif old_status in SUBSCRIBED_STATUSES and new_status in UNSUBSCRIBED_STATUSES:
-        text = f"➖ Отписался от канала @{config.TELEGRAM_POSTS_CHANNEL}: {_display_name(update)}"
+        text = f"➖ Отписался от канала @{config.SUBSCRIBER_CHANNEL}: {_display_name(update)}"
     else:
         return
 

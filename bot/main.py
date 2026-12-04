@@ -53,14 +53,14 @@ async def refresh_telegram_stats_loop(bot: Bot) -> None:
     """Периодически считает подписчиков канала и пишет в telegram_stats."""
     while True:
         try:
-            count = await bot.get_chat_member_count(f"@{config.TELEGRAM_POSTS_CHANNEL}")
+            count = await bot.get_chat_member_count(f"@{config.SUBSCRIBER_CHANNEL}")
             await telegram_stats.save_telegram_subscriber_count(
-                config.TELEGRAM_POSTS_CHANNEL, count
+                config.SUBSCRIBER_CHANNEL, count
             )
             log.info("Обновлена статистика канала @%s: %s подписчиков",
-                      config.TELEGRAM_POSTS_CHANNEL, count)
+                      config.SUBSCRIBER_CHANNEL, count)
         except Exception:
-            log.exception("Ошибка обновления статистики канала @%s", config.TELEGRAM_POSTS_CHANNEL)
+            log.exception("Ошибка обновления статистики канала @%s", config.SUBSCRIBER_CHANNEL)
         await asyncio.sleep(TELEGRAM_STATS_INTERVAL_SEC)
 
 
