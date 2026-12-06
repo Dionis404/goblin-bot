@@ -110,7 +110,7 @@ AI_TRANSLATE_API_KEY = (
     or os.environ.get("ROUTERAI_API_KEY", "").strip()
     or None
 )
-AI_TRANSLATE_MODEL = os.environ.get("AI_TRANSLATE_MODEL", "google/gemini-2.5-flash")
+AI_TRANSLATE_MODEL = os.environ.get("AI_TRANSLATE_MODEL", "anthropic/claude-haiku-5.5")
 
 # --- Проверка вступающих в чат (bot/join_verify.py) ---
 # Чат, заявки на вступление в который бот обрабатывает: шлёт правила и
