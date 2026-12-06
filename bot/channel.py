@@ -13,6 +13,7 @@
 import logging
 import re
 
+import httpx
 from aiogram import F, Router
 from aiogram.types import Message
 
@@ -26,6 +27,28 @@ router.channel_post.filter(F.chat.username == config.SUBSCRIBER_CHANNEL)
 # Порядок приоритета: первый совпавший хештег определяет тему
 _HASHTAG_PRIORITY = ["yakkamon", "goblincodex", "sunflowerland"]
 _HASHTAG_RE = re.compile(r"#(" + "|".join(_HASHTAG_PRIORITY) + r")\b", re.IGNORECASE)
+
+
+async def _pin_message(bot, chat_id: int, message_id: int, message_thread_id: int | None):
+    """Закрепить сообщение в чате/теме через raw Telegram API.
+
+    aiogram 3.13 pin_chat_message не поддерживает message_thread_id,
+    поэтому используем прямой HTTP-запрос.
+    """
+    api_base = config.TELEGRAM_API_BASE or "https://api.telegram.org"
+    tg_url = f"{api_base}/bot{bot.token}/pinChatMessage"
+
+    payload = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+    }
+    if message_thread_id:
+        payload["message_thread_id"] = message_thread_id
+
+    proxy = config.TELEGRAM_PROXY or None
+
+    async with httpx.AsyncClient(proxy=proxy) as client:
+        await client.post(tg_url, json=payload)
 
 
 def _resolve_topic(text: str) -> int | None:
@@ -103,13 +126,9 @@ async def handle_channel_post(message: Message):
             message_id=message.message_id,
             message_thread_id=topic_id,
         )
-        # Закрепляем пересланное сообщение в теме (если бот имеет право)
+        # Закрепляем в теме (через raw API — aiogram не поддерживает message_thread_id)
         try:
-            await message.bot.pin_chat_message(
-                chat_id=config.REPOST_CHAT_ID,
-                message_id=fwd.message_id,
-                message_thread_id=topic_id,
-            )
+            await _pin_message(message.bot, config.REPOST_CHAT_ID, fwd.message_id, topic_id)
             log.info("Репост поста #%s в тему %s (id=%s, закреплено)", message.message_id, topic_id, fwd.message_id)
         except Exception:
             log.warning("Не удалось закрепить репост поста #%s в теме %s", message.message_id, topic_id)
