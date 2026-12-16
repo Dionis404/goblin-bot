@@ -590,6 +590,32 @@ async def tickets_weekly_notify_toggle(message: Message):
     )
 
 
+@router.message(Command("game_update_notify"))
+async def game_update_notify_toggle(message: Message):
+    """Управляет рассылкой о новых версиях Sunflower Land."""
+    if not message.from_user or not _is_admin(message.from_user.id):
+        return
+
+    from jobs.game_update_notify import SETTING_KEY
+
+    args = message.text.split(maxsplit=1)
+    arg = args[1].strip().lower() if len(args) > 1 else ""
+
+    if arg in ("on", "off"):
+        enabled = arg == "on"
+        await bot_settings.set_bool(SETTING_KEY, enabled)
+    else:
+        enabled = await bot_settings.get_bool(SETTING_KEY, default=True)
+
+    status = "включены" if enabled else "выключены"
+    reply = f"Уведомления о новых версиях Sunflower Land <b>{status}</b>."
+    if enabled and config.GAME_UPDATE_NOTIFY_CHAT_ID is None:
+        reply += "\nДля отправки нужно настроить чат рассылки."
+    if arg not in ("on", "off"):
+        reply += "\nНастройка меняется командой /game_update_notify on|off"
+    await message.answer(reply)
+
+
 @router.message(Command("admin"))
 async def cmd_admin(message: Message):
     """Справка по админским командам (список не светится в меню "☰" бота)."""
@@ -609,6 +635,7 @@ async def cmd_admin(message: Message):
         "тикетов за игрока (без on|off — статус), игрок получает уведомление\n"
         "/subscriber_notify on|off — уведомления в личку о подписке/отписке от канала\n"
         "/tickets_weekly_notify on|off — еженедельная рассылка отчёта по лидерборду тикетов в группу\n"
+        "/game_update_notify on|off — уведомления о новых версиях Sunflower Land (без аргумента — статус)\n"
         "/whois &lt;farm_id | @ник | telegram_id&gt; — кто привязал ферму\n"
         "/unlink &lt;farm_id&gt; — снять привязку фермы (с подтверждением)\n"
         "/bind_notify on|off — уведомления в личку о каждой новой привязке фермы\n"

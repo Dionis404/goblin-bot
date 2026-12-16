@@ -22,6 +22,7 @@ from shared.text import split_message
 
 log = logging.getLogger(__name__)
 
+SETTING_KEY = "game_update_notify_enabled"
 LAST_SENT_RELEASE_URL_KEY = "game_update_last_sent_url"
 
 # Готовый (уже переведённый) текст последнего релиза: если отправка упала
@@ -73,6 +74,9 @@ async def check_and_notify(bot: Bot) -> dict:
         log.warning("GAME_UPDATE_NOTIFY_CHAT_ID не задан — уведомление о версии игры пропущено")
         return {"sent": False, "reason": "no_chat_id"}
 
+    if not await bot_settings.get_bool(SETTING_KEY, default=True):
+        return {"sent": False, "reason": "disabled"}
+
     try:
         release = await game_updates.fetch_latest_release()
     except game_updates.NoReleasesFound:
@@ -83,6 +87,9 @@ async def check_and_notify(bot: Bot) -> dict:
         return {"sent": False, "reason": "already_sent"}
 
     text = await _get_message(release)
+    if not await bot_settings.get_bool(SETTING_KEY, default=True):
+        return {"sent": False, "reason": "disabled"}
+
     await _send(bot, text)
     await bot_settings.set_str(LAST_SENT_RELEASE_URL_KEY, release["url"])
     _message_cache.clear()

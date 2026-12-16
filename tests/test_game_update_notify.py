@@ -1,9 +1,16 @@
-"""Тесты для jobs/game_update_notify.py: дедупликация отправки по last-sent URL."""
+"""Тесты управления рассылкой о релизах и дедупликации отправки."""
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from jobs.game_update_notify import check_and_notify
+from jobs.game_update_notify import SETTING_KEY, bot_settings, check_and_notify, game_updates
+
+
+@pytest.fixture(autouse=True)
+def notify_enabled(monkeypatch):
+    get_bool = AsyncMock(return_value=True)
+    monkeypatch.setattr(bot_settings, "get_bool", get_bool)
+    return get_bool
 
 
 @pytest.mark.asyncio
@@ -16,6 +23,39 @@ async def test_no_chat_id_configured_skips_send(monkeypatch):
 
     assert result == {"sent": False, "reason": "no_chat_id"}
     bot.send_message.assert_not_called()
+
+
+async def test_disabled_notifications_skip_release_check(monkeypatch, notify_enabled):
+    import jobs.game_update_notify as job
+
+    monkeypatch.setattr(job.config, "GAME_UPDATE_NOTIFY_CHAT_ID", "-100200")
+    notify_enabled.return_value = False
+    fetch = AsyncMock()
+    monkeypatch.setattr(game_updates, "fetch_latest_release", fetch)
+    bot = AsyncMock()
+
+    assert await check_and_notify(bot) == {"sent": False, "reason": "disabled"}
+    notify_enabled.assert_awaited_once_with(SETTING_KEY, default=True)
+    fetch.assert_not_awaited()
+    bot.send_message.assert_not_awaited()
+
+
+async def test_disabling_during_preparation_skips_send(monkeypatch, notify_enabled):
+    import jobs.game_update_notify as job
+
+    monkeypatch.setattr(job.config, "GAME_UPDATE_NOTIFY_CHAT_ID", "-100200")
+    notify_enabled.side_effect = [True, False]
+    release = {"name": "v1", "url": "https://example.com/v1"}
+    monkeypatch.setattr(game_updates, "fetch_latest_release", AsyncMock(return_value=release))
+    monkeypatch.setattr(bot_settings, "get_str", AsyncMock(return_value=None))
+    mark_sent = AsyncMock()
+    monkeypatch.setattr(bot_settings, "set_str", mark_sent)
+    monkeypatch.setattr(job, "_get_message", AsyncMock(return_value="text"))
+    bot = AsyncMock()
+
+    assert await check_and_notify(bot) == {"sent": False, "reason": "disabled"}
+    bot.send_message.assert_not_awaited()
+    mark_sent.assert_not_awaited()
 
 
 @pytest.mark.asyncio

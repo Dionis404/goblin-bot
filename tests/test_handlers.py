@@ -9,6 +9,36 @@ from bot import handlers
 ADMIN_ID = 1000
 
 
+@pytest.mark.parametrize("user_id, arg, saved, status", [
+    (ADMIN_ID, " off", False, "выключены"),
+    (ADMIN_ID, " on", True, "включены"),
+    (ADMIN_ID, "", None, "выключены"),
+    (1, " off", None, None),
+])
+async def test_game_update_notify_command(monkeypatch, user_id, arg, saved, status):
+    monkeypatch.setattr(handlers.config, "ADMIN_TELEGRAM_IDS", {ADMIN_ID})
+    monkeypatch.setattr(handlers.config, "GAME_UPDATE_NOTIFY_CHAT_ID", "-100200")
+    get_bool = AsyncMock(return_value=False)
+    set_bool = AsyncMock()
+    monkeypatch.setattr(handlers.bot_settings, "get_bool", get_bool)
+    monkeypatch.setattr(handlers.bot_settings, "set_bool", set_bool)
+    message = MagicMock(text=f"/game_update_notify{arg}", answer=AsyncMock())
+    message.from_user.id = user_id
+
+    await handlers.game_update_notify_toggle(message)
+
+    if saved is None:
+        set_bool.assert_not_awaited()
+    else:
+        set_bool.assert_awaited_once_with("game_update_notify_enabled", saved)
+    if status is None:
+        get_bool.assert_not_awaited()
+        message.answer.assert_not_awaited()
+    else:
+        message.answer.assert_awaited_once()
+        assert status in message.answer.await_args.args[0]
+
+
 @pytest.mark.parametrize("raw, expected", [
     ("62559", 62559),
     ("  42 ", 42),
