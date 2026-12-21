@@ -5,9 +5,8 @@ Telegram-бот сообщества [GoblinCodex](https://goblincodex.fun) — 
 > **Архитектура.** Бот — чистый Telegram-сервис. HTTP-API для сайта, кэш ферм
 > (`farm_cache`), сбор лидерборда тикетов и ежедневное обновление данных
 > фермеров переехали в [sfl-collector](https://github.com/Dionis404/sfl-collector)
-> (там же единый API `sfl-api`). Бот ходит в SFL API только в одном месте —
-> проверка фермы при `/start` (`bot/sfl_api.py`), всё остальное читает из
-> общей БД `sfl`.
+> (там же единый API `sfl-api`). Бот использует Community API для проверки
+> фермы при `/start` и для загрузки официальных анонсов.
 
 ## Что умеет
 
@@ -28,6 +27,7 @@ Telegram-бот сообщества [GoblinCodex](https://goblincodex.fun) — 
 - Защита от rate limit SFL API (throttle + anti-spam + retry на 429)
 
 **Фоновые задачи (`jobs/`, крутятся внутри `bot/main.py`)**
+- Официальные анонсы Sunflower Land → `sfl_announcements.py`. Раз в три минуты бот проверяет ленту Discord, переводит текст на русский через RouterAI (Claude Haiku 5.5) и публикует его с картинками, ссылкой на оригинал и хештегом `#sunflowerland`. Длинные анонсы публикуются одним сообщением с картинками через Telegram Rich Messages. При первом запуске бот публикует последний анонс, далее только новые. Нужны `SFL_API_KEY` и `AI_TRANSLATE_API_KEY` или `ROUTERAI_API_KEY`. Канал берётся из `SFL_ANNOUNCEMENTS_CHAT_ID`, по умолчанию это `@SUBSCRIBER_CHANNEL` (`@URGSFL`). Боту нужно право публиковать посты в канале. Выключение — `SFL_ANNOUNCEMENTS_ENABLED=false`.
 - Еженедельная рассылка отчёта по местам в лидерборде тикетов → `tickets_weekly_notify.py` (читает снэпшоты, которые собирает [sfl-collector](https://github.com/Dionis404/sfl-collector) в те же таблицы `top500_snapshots`/`ticket_leaderboard_snapshots`)
 - Одноразовый сброс `farmers.tickets_excluded` при старте новой главы → `tickets_excluded_reset_loop` в `bot/main.py`; дата главы задаётся переменной `NEW_CHAPTER_START` (ISO 8601), ключ идемпотентности строится от даты — новая глава = новая переменная = новый сброс
 - Почасовой пересбор LP-лидерборда пула FLOWER/USDC (Uniswap v3, Base, через The Graph) → `lp_leaderboard.py` — **по умолчанию выключен** (`LP_LEADERBOARD_ENABLED=false`): фича заморожена до выноса в отдельный сервис с записью истории. При включении нужны `GRAPH_API_KEY`/`SUBGRAPH_ID`; таблицы `lp_current`/`lp_meta` не удаляются

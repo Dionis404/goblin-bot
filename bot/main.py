@@ -234,7 +234,10 @@ async def main():
     # Прогреваем пул соединений
     await db.get_pool()
 
+    from jobs.sfl_announcements import run_announcements_loop
+
     stats_task = asyncio.create_task(refresh_telegram_stats_loop(bot))
+    announcements_task = asyncio.create_task(run_announcements_loop(bot))
     weekly_notify_task = asyncio.create_task(tickets_weekly_notify_loop(bot))
     game_update_task = asyncio.create_task(game_update_notify_loop(bot))
     lp_leaderboard_task = asyncio.create_task(lp_leaderboard_loop())
@@ -252,10 +255,12 @@ async def main():
     finally:
         join_verify_task.cancel()
         stats_task.cancel()
+        announcements_task.cancel()
         weekly_notify_task.cancel()
         game_update_task.cancel()
         lp_leaderboard_task.cancel()
         chapter_reset_task.cancel()
+        await asyncio.gather(announcements_task, return_exceptions=True)
         await db.close_pool()
 
 

@@ -112,6 +112,13 @@ AI_TRANSLATE_API_KEY = (
 )
 AI_TRANSLATE_MODEL = os.environ.get("AI_TRANSLATE_MODEL", "anthropic/claude-haiku-5.5")
 
+# --- Официальные анонсы Sunflower Land из Discord ---
+SFL_ANNOUNCEMENTS_ENABLED = env_flag("SFL_ANNOUNCEMENTS_ENABLED", default=True)
+SFL_ANNOUNCEMENTS_CHAT_ID = (
+    os.environ.get("SFL_ANNOUNCEMENTS_CHAT_ID", "").strip()
+    or (f"@{SUBSCRIBER_CHANNEL}" if SUBSCRIBER_CHANNEL else None)
+)
+
 # --- Проверка вступающих в чат (bot/join_verify.py) ---
 # Чат, заявки на вступление в который бот обрабатывает: шлёт правила и
 # эмодзи-капчу, после правильного ответа одобряет. Пусто = функция выключена,

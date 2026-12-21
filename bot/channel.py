@@ -75,9 +75,23 @@ def _resolve_topic(text: str) -> int | None:
     return config.REPOST_SUNFLOWERLAND_TOPIC_ID
 
 
+def _rich_text(value) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "".join(_rich_text(item) for item in value)
+    if isinstance(value, dict):
+        return _rich_text(value.get("text", value.get("alternative_text")))
+    return ""
+
+
 @router.channel_post()
 async def handle_channel_post(message: Message):
-    text = message.text or message.caption or ""
+    # aiogram 3.13 сохраняет неизвестное поле Bot API в model_extra.
+    blocks = (message.model_extra or {}).get("rich_message", {}).get("blocks", [])
+    text = message.text or message.caption or "\n".join(
+        line for block in blocks if (line := _rich_text(block.get("text")).strip())
+    )
     text = text.strip()
     if not text:
         # Служебное сообщение без текста (например, смена фото канала) — пропускаем
@@ -92,10 +106,12 @@ async def handle_channel_post(message: Message):
 
     image_data = None
     image_content_type = None
-    photo = message.photo[-1] if message.photo else None
-    if photo:
+    photo_id = message.photo[-1].file_id if message.photo else next(
+        (block["photo"][-1]["file_id"] for block in blocks if block.get("photo")), None
+    )
+    if photo_id:
         try:
-            buffer = await message.bot.download(photo.file_id)
+            buffer = await message.bot.download(photo_id)
             image_data = buffer.read()
             image_content_type = "image/jpeg"  # Telegram отдаёт фото как JPEG
         except Exception:

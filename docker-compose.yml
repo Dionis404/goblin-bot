@@ -35,6 +35,8 @@ services:
       SFL_API_BASE: ${SFL_API_BASE:-https://api.sunflower-land.com}
       SFL_API_KEY: ${SFL_API_KEY}
       SFL_PROXY: ${SFL_PROXY:-}
+      SFL_ANNOUNCEMENTS_ENABLED: ${SFL_ANNOUNCEMENTS_ENABLED:-true}
+      SFL_ANNOUNCEMENTS_CHAT_ID: ${SFL_ANNOUNCEMENTS_CHAT_ID:-}
       FARM_URL_TEMPLATE: ${FARM_URL_TEMPLATE:-https://sunflower-land.com/play/#/visit/{farm_id}}
       API_RATE_PER_SEC: ${API_RATE_PER_SEC:-0.15}
       LP_LEADERBOARD_ENABLED: ${LP_LEADERBOARD_ENABLED:-false}
