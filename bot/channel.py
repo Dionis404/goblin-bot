@@ -10,6 +10,7 @@
   несколько хештегов → приоритет: yakkamon > goblincodex > sunflowerland
   без хештега       → репост в тему SunflowerLand (fallback)
 """
+import asyncio
 import logging
 import re
 
@@ -21,6 +22,8 @@ from shared import config, telegram_posts
 
 router = Router()
 log = logging.getLogger(__name__)
+_forward_lock = asyncio.Lock()
+_forwarded_posts: dict[tuple[int, int], None] = {}
 
 router.channel_post.filter(F.chat.username == config.SUBSCRIBER_CHANNEL)
 
@@ -87,6 +90,9 @@ def _rich_text(value) -> str:
 
 @router.channel_post()
 async def handle_channel_post(message: Message):
+    post_key = (message.chat.id, message.message_id)
+    if post_key in _forwarded_posts:
+        return
     # aiogram 3.13 сохраняет неизвестное поле Bot API в model_extra.
     blocks = (message.model_extra or {}).get("rich_message", {}).get("blocks", [])
     text = message.text or message.caption or "\n".join(
@@ -136,12 +142,19 @@ async def handle_channel_post(message: Message):
         return
 
     try:
-        fwd = await message.bot.forward_message(
-            chat_id=config.REPOST_CHAT_ID,
-            from_chat_id=message.chat.id,
-            message_id=message.message_id,
-            message_thread_id=topic_id,
-        )
+        async with _forward_lock:
+            if post_key in _forwarded_posts:
+                return
+            fwd = await message.bot.forward_message(
+                chat_id=config.REPOST_CHAT_ID,
+                from_chat_id=message.chat.id,
+                message_id=message.message_id,
+                message_thread_id=topic_id,
+            )
+            # Публикация и channel_post могут передать одно и то же сообщение.
+            _forwarded_posts[post_key] = None
+            if len(_forwarded_posts) > 512:
+                del _forwarded_posts[next(iter(_forwarded_posts))]
         # Закрепляем в теме (через raw API — aiogram не поддерживает message_thread_id)
         try:
             await _pin_message(message.bot, config.REPOST_CHAT_ID, fwd.message_id, topic_id)

@@ -62,10 +62,15 @@ async def test_long_announcement_publishes_all_content_as_one_rich_message(monke
         job.BufferedInputFile(b"gif", "two.gif"),
     ]))
     bot = AsyncMock()
+    bot.return_value.chat.username = "URGSFL"
+    mirror = AsyncMock()
+    monkeypatch.setattr(job.config, "SUBSCRIBER_CHANNEL", "URGSFL")
+    monkeypatch.setattr(job, "handle_channel_post", mirror)
 
     await job.publish_announcements(bot, "@channel")
 
     bot.assert_awaited_once()
+    mirror.assert_awaited_once_with(bot.return_value)
     method = bot.await_args.args[0]
     assert method.__api_method__ == "sendRichMessage"
     payload = method.rich_message
@@ -80,6 +85,7 @@ async def test_send_part_uploads_album_and_gif_as_telegram_media(monkeypatch):
     photo = {"contentType": "image/png"}
     animation = {"contentType": "image/gif"}
     bot = AsyncMock()
+    bot.send_media_group.return_value = [object()]
     download = AsyncMock(side_effect=[
         job.BufferedInputFile(b"one", "one.png"),
         job.BufferedInputFile(b"two", "two.png"),

@@ -16,6 +16,7 @@ async def test_channel_post_forwards_rich_message_to_topic(monkeypatch):
     pin = AsyncMock()
     monkeypatch.setattr(channel.telegram_posts, "save_post", save)
     monkeypatch.setattr(channel, "_pin_message", pin)
+    monkeypatch.setattr(channel, "_forwarded_posts", {})
     monkeypatch.setattr(channel.config, "REPOST_CHAT_ID", -10012345)
     monkeypatch.setattr(channel.config, "REPOST_SUNFLOWERLAND_TOPIC_ID", 42)
     message = Message.model_validate(
@@ -33,6 +34,7 @@ async def test_channel_post_forwards_rich_message_to_topic(monkeypatch):
         },
         context={"bot": bot},
     )
+    await channel.handle_channel_post(message)
     await channel.handle_channel_post(message)
 
     bot.download.assert_awaited_once_with("large")

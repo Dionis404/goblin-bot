@@ -12,6 +12,7 @@ from aiogram import Bot
 from aiogram.methods.base import TelegramMethod
 from aiogram.types import BufferedInputFile, InputMediaPhoto, LinkPreviewOptions, Message
 
+from bot.channel import handle_channel_post
 from bot.throttle import api_limiter
 from shared import bot_settings, config
 from shared.text import split_message
@@ -121,18 +122,19 @@ async def send_part(
     chat_id: str,
     text: str,
     images: tuple[dict, ...],
-) -> None:
+) -> Message | None:
     caption = format_post(text) if text else None
     files = [file for image in images if (file := await download_image(client, image))]
     if len(files) > 1:
         media = [InputMediaPhoto(media=file, parse_mode="HTML") for file in files]
         media[0].caption = caption
-        await bot.send_media_group(chat_id, media=media)
-    elif files:
+        messages = await bot.send_media_group(chat_id, media=media)
+        return messages[0]
+    if files:
         send = bot.send_animation if images[0].get("contentType") == "image/gif" else bot.send_photo
-        await send(chat_id, files[0], caption=caption, parse_mode="HTML")
-    elif text:
-        await bot.send_message(
+        return await send(chat_id, files[0], caption=caption, parse_mode="HTML")
+    if text:
+        return await bot.send_message(
             chat_id, caption, parse_mode="HTML", link_preview_options=LinkPreviewOptions(is_disabled=True)
         )
 
@@ -188,8 +190,8 @@ async def build_rich_message(client: httpx.AsyncClient, text: str, images: list[
 
 async def send_rich_post(
     bot: Bot, client: httpx.AsyncClient, chat_id: str, text: str, images: list[dict]
-) -> None:
-    await bot(
+) -> Message:
+    return await bot(
         SendRichMessage(
             chat_id=chat_id,
             rich_message=await build_rich_message(client, text, images),
@@ -246,12 +248,18 @@ async def publish_announcements(bot: Bot, chat_id: str) -> None:
 
             parts = post_parts(state["text"], announcement["images"])
             if len(parts) > 1 and not state["sent_parts"]:
-                await send_rich_post(bot, client, chat_id, state["text"], announcement["images"])
+                published = await send_rich_post(
+                    bot, client, chat_id, state["text"], announcement["images"]
+                )
+                if published and published.chat.username == config.SUBSCRIBER_CHANNEL:
+                    await handle_channel_post(published)
             else:
                 # После обновления можно завершить анонс, частично отправленный старой версией.
                 for index in range(state["sent_parts"], len(parts)):
                     text, images = parts[index]
-                    await send_part(bot, client, chat_id, text, images)
+                    published = await send_part(bot, client, chat_id, text, images)
+                    if published and published.chat.username == config.SUBSCRIBER_CHANNEL:
+                        await handle_channel_post(published)
                     state["sent_parts"] = index + 1
                     await bot_settings.set_str(key, json.dumps(state, ensure_ascii=False))
 
