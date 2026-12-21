@@ -1,4 +1,9 @@
 """Тесты для jobs/tickets_weekly_notify.py: форматирование еженедельного отчёта."""
+from unittest.mock import AsyncMock
+
+import pytest
+
+from jobs import tickets_weekly_notify as job
 from jobs.tickets_weekly_notify import _display_name, format_report
 
 
@@ -31,3 +36,20 @@ def test_format_report_sorted_lines():
 
 def test_display_name_escapes_game_username():
     assert _display_name(None, '<a href="x">Ivan</a>', 1) == '&lt;a href="x"&gt;Ivan&lt;/a&gt;'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("chat_id", "topic_id"), [("-100123", 42), ("-100456", None)])
+async def test_report_uses_sunflowerland_topic_in_repost_group(monkeypatch, chat_id, topic_id):
+    monkeypatch.setattr(job.config, "TICKETS_NOTIFY_CHAT_ID", chat_id)
+    monkeypatch.setattr(job.config, "REPOST_CHAT_ID", -100123)
+    monkeypatch.setattr(job.config, "REPOST_SUNFLOWERLAND_TOPIC_ID", 42)
+    monkeypatch.setattr(job.bot_settings, "get_bool", AsyncMock(return_value=True))
+    monkeypatch.setattr(job, "build_weekly_report", AsyncMock(return_value=[]))
+    monkeypatch.setattr(job, "split_message", lambda _: ["first", "second"])
+    bot = AsyncMock()
+
+    await job.run_tickets_weekly_notify(bot)
+
+    assert [call.args for call in bot.send_message.await_args_list] == [(chat_id, "first"), (chat_id, "second")]
+    assert [call.kwargs["message_thread_id"] for call in bot.send_message.await_args_list] == [topic_id, topic_id]

@@ -79,9 +79,16 @@ async def run_tickets_weekly_notify(bot: Bot) -> dict:
     report = await build_weekly_report()
     text = format_report(report)
 
+    # Идентификатор темы действует только в её чате. Отдельный чат отчётов
+    # по-прежнему может быть обычной группой или каналом.
+    thread_id = (
+        config.REPOST_SUNFLOWERLAND_TOPIC_ID
+        if config.TICKETS_NOTIFY_CHAT_ID == str(config.REPOST_CHAT_ID)
+        else None
+    )
     # Много tracked-фермеров -> отчёт может не влезть в лимит одного сообщения
     for chunk in split_message(text):
-        await bot.send_message(config.TICKETS_NOTIFY_CHAT_ID, chunk)
+        await bot.send_message(config.TICKETS_NOTIFY_CHAT_ID, chunk, message_thread_id=thread_id)
     log.info("Еженедельное уведомление о лидерборде тикетов отправлено (%s фермеров в отчёте)",
               len(report))
     return {"sent": True, "count": len(report)}
