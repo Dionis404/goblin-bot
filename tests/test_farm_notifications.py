@@ -563,3 +563,19 @@ async def test_real_bundled_smart_advice_uses_weekly_dedup():
     after=now+timedelta(minutes=1)
     job.preserve_routine_state({},state,{"smart"},after)
     assert job.new_events(events,state)[0]==[]
+
+@pytest.mark.asyncio
+async def test_real_wood_wave_including_instant_repeat():
+    farm={"inventory":{"Axe":"58"}, "farmActivity":{"Basic Tree Chopped":29744,"Ancient Tree Chopped":12887},
+          "bumpkin":{"skills":{"Tough Tree":3,"Lumberjack's Extra":1,"Tree Turnaround":1,"Tree Charge":1}},
+          "collectibles":{"Squirrel":[{"coordinates":{"x":0,"y":0},"readyAt":0}]},
+          "trees":{str(i):{"x":i,"y":0,**({"tier":2,"multiplier":4,"name":"Ancient Tree"} if i<6 else {}),
+                          "wood":{"choppedAt":MS-7200000,"baseDurationMs":3600000}} for i in range(8)}}
+    rows=await job.project({"nft_id":"62559","farm":farm},NOW)
+    events,_=job.get_events(rows,{"mining"},NOW)
+    new,state=job.new_events(events,{})
+    assert sum(r["count"] for r in new)==8
+    assert sum(r["quantity"] for r in new)==pytest.approx(60.4)
+    msg=job.notification_text(62559,new,NOW,300)
+    assert "8 деревьев, ≈ 60,4 шт." in msg
+    assert job.new_events(events,state)[0]==[]

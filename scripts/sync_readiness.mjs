@@ -27,7 +27,7 @@ for await (const line of rl) {
   try {
     const {snapshot,now} = JSON.parse(line);
     if (!snapshot?.farm || typeof snapshot.farm !== 'object' || !Number.isFinite(now)) throw Error('Invalid snapshot');
-    const {timers} = notificationReadiness(snapshot.farm, now);
+    const {timers} = notificationReadiness(snapshot.farm, now, Number(snapshot.nft_id??snapshot.id));
     process.stdout.write(JSON.stringify({timers})+'\\n');
   } catch { process.stdout.write(JSON.stringify({error:'projection failed'})+'\\n'); }
 }
@@ -46,9 +46,9 @@ await esbuild.build({
     });
     build.onLoad({filter:/[/\\\\]farm-economy\.ts$/},async args=>{
       const source=await readFile(args.path,'utf8');
-      const match=source.match(/const world=farmWorld\(f\),calculator=calculatorData\(f,now,world\),v=obj\(f.vip\);\s+const vip=[^\n]+;\s+const readiness=buildReadiness\(f,now,\{[^\n]+\}\);/);
+      const match=source.match(/const world=farmWorld\(f\),calculator=calculatorData\(f,now,world\),v=obj\(f.vip\);\s+const vip=[^\n]+;\s+const readiness=buildReadiness\(f,now,\{[^\n]+\},farmId\);/);
       if(!match) throw new Error('Readiness setup contract changed');
-      return {contents:source+'\nexport function notificationReadiness(f:Obj,now:number){'+match[0]+'return readiness;}\n',loader:'ts',resolveDir:dirname(args.path)};
+      return {contents:source+'\nexport function notificationReadiness(f:Obj,now:number,farmId?:number){'+match[0]+'return readiness;}\n',loader:'ts',resolveDir:dirname(args.path)};
     });
   }}]
 });
