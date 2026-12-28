@@ -1020,12 +1020,96 @@ async def handle_row(conn,bot,row,now,request_budget):
     return requested
 
 
+SOCIAL_REMINDER_TEXT = (
+    "🧹 <b>Загляни к друзьям!</b>\n\n"
+    "Если сегодня ещё не помогал на фермах друзей, самое время навести там порядок."
+)
+SOCIAL_REMINDER_GRACE = timedelta(minutes=30)
+
+
+def social_reminder_due(row, now):
+    """Return local calendar date only for a currently eligible reminder."""
+    minute=row.get("social_reminder_minute")
+    if not row["enabled"] or minute is None or prefs.quiet_until(now,row["utc_offset"],row["quiet_start"],row["quiet_end"]):
+        return None
+    local=now.astimezone(timezone(timedelta(minutes=row["utc_offset"])))
+    target=local.replace(hour=minute//60,minute=minute%60,second=0,microsecond=0)
+    day=local.date()
+    last=row.get("social_reminder_sent_day")
+    retry=row.get("social_reminder_retry_at")
+    if not target<=local<target+SOCIAL_REMINDER_GRACE or (last is not None and last>=day) or (retry and now<retry):
+        return None
+    return day
+
+
+async def send_social_reminder(conn,bot,row,now):
+    if not config.farm_feature_allowed(row["farm_id"],row["telegram_id"]):
+        return
+    day=social_reminder_due(row,now)
+    if day is None:
+        return
+    # Reserve the calendar date before sending. Never repeat uncertain delivery.
+    if not await conn.fetchval("""
+        UPDATE goblin_farm_notifications SET social_reminder_sent_day=$3
+        WHERE telegram_id=$1 AND revision=$2 AND enabled
+          AND social_reminder_minute IS NOT NULL
+          AND (social_reminder_sent_day IS NULL OR social_reminder_sent_day<$3)
+        RETURNING telegram_id
+    """,row["telegram_id"],row["revision"],day):
+        return
+    try:
+        await bot.send_message(row["telegram_id"],SOCIAL_REMINDER_TEXT,disable_web_page_preview=True)
+    except TelegramRetryAfter as exc:
+        # Only a definitive rate-limit rejection may be safely repeated.
+        await conn.execute("""
+            UPDATE goblin_farm_notifications SET social_reminder_sent_day=$3,
+                social_reminder_retry_at=$4
+            WHERE telegram_id=$1 AND revision=$2 AND social_reminder_sent_day=$5
+        """,row["telegram_id"],row["revision"],row.get("social_reminder_sent_day"),
+             now+timedelta(seconds=max(POLL_SEC,exc.retry_after)),day)
+    except TelegramForbiddenError:
+        await conn.execute("UPDATE goblin_farm_notifications SET enabled=false,revision=revision+1 WHERE telegram_id=$1 AND revision=$2",row["telegram_id"],row["revision"])
+    except Exception:
+        log.warning("Social reminder failed or uncertain; reservation preserved",exc_info=False)
+
+
+async def run_social_reminders(conn,bot,now):
+    # No join to farm_cache, projection or SFL request. A separate bounded
+    # selection runs even when a farm has no snapshot or no ordinary categories.
+    rows=await conn.fetch("""
+        SELECT n.*,f.farm_id
+        FROM goblin_farm_notifications n
+        JOIN farmers f USING (telegram_id)
+        CROSS JOIN LATERAL (
+          SELECT ($1::timestamptz AT TIME ZONE 'UTC') + n.utc_offset * interval '1 minute' AS local_now
+        ) t
+        CROSS JOIN LATERAL (
+          SELECT extract(hour FROM t.local_now)::int*60 + extract(minute FROM t.local_now)::int AS minute
+        ) m
+        WHERE n.enabled AND n.social_reminder_minute IS NOT NULL
+          AND m.minute>=n.social_reminder_minute AND m.minute<n.social_reminder_minute+30
+          AND (n.social_reminder_sent_day IS NULL OR n.social_reminder_sent_day<t.local_now::date)
+          AND (n.social_reminder_retry_at IS NULL OR n.social_reminder_retry_at<=$1)
+          AND (n.quiet_start IS NULL OR n.quiet_end IS NULL OR n.quiet_start=n.quiet_end OR
+            CASE WHEN n.quiet_start<n.quiet_end THEN NOT (m.minute>=n.quiet_start AND m.minute<n.quiet_end)
+                 ELSE m.minute>=n.quiet_end AND m.minute<n.quiet_start END)
+          AND ($2::boolean OR (f.farm_id=ANY($3::bigint[]) AND f.telegram_id=ANY($4::bigint[])))
+        ORDER BY n.social_reminder_minute,n.telegram_id LIMIT $5
+    """,now,config.FARM_FEATURE_PUBLIC,list(config.FARM_FEATURE_TEST_IDS),list(config.ADMIN_TELEGRAM_IDS),MAX_SUBSCRIBERS)
+    for row in rows:
+        try:
+            await send_social_reminder(conn,bot,row,datetime.now(timezone.utc))
+        except Exception:
+            log.warning("Social reminder check failed",exc_info=True)
+
+
 async def run_once(bot):
     pool=await db.get_pool()
     async with pool.acquire() as conn:
         if not await conn.fetchval("SELECT pg_try_advisory_lock($1)",LOCK):
             return
         try:
+            await run_social_reminders(conn,bot,datetime.now(timezone.utc))
             rows=await conn.fetch("""
                 SELECT n.*,f.farm_id,c.data,c.updated_at AS captured_at
                 FROM goblin_farm_notifications n

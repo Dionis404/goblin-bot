@@ -50,7 +50,7 @@ def verified_user(init_data, token, now=None):
 def validate_preferences(value):
     """Only these explicit fields can be changed; IDs are never accepted."""
     keys = {"enabled", "categories", "utcOffset", "quietStart", "quietEnd", "revision"}
-    if not isinstance(value, dict) or set(value) not in (keys,keys|{"fastMode"}):
+    if not isinstance(value, dict) or not (keys<=set(value)<=keys|{"fastMode","socialReminderMinute"}):
         return None
     cats = value["categories"]
     start, end, offset, revision = (value[x] for x in ("quietStart","quietEnd","utcOffset","revision"))
@@ -59,6 +59,9 @@ def validate_preferences(value):
         or len(cats)>len(prefs.CATEGORIES) or any(type(c) is not str or c not in prefs.CATEGORIES for c in cats)
         or len(cats)!=len(set(cats)) or type(offset) is not int or not -720<=offset<=840
         or type(revision) is not int or not 0<=revision<2**53):
+        return None
+    reminder=value.get("socialReminderMinute")
+    if reminder is not None and (type(reminder) is not int or not 0<=reminder<1440):
         return None
     if start is not None or end is not None:
         if type(start) is not int or type(end) is not int or not 0<=start<1440 or not 0<=end<1440 or start==end:
@@ -69,7 +72,8 @@ def validate_preferences(value):
 def settings_json(row):
     return {"enabled":row["enabled"],"categories":list(row["categories"]),
             "utcOffset":row["utc_offset"],"quietStart":row["quiet_start"],
-            "quietEnd":row["quiet_end"],"revision":row["revision"],"fastMode":bool(row.get("fast_mode",True))}
+            "quietEnd":row["quiet_end"],"revision":row["revision"],"fastMode":bool(row.get("fast_mode",True)),
+            "socialReminderMinute":row.get("social_reminder_minute")}
 
 
 def reply(data, status=200):
@@ -137,7 +141,7 @@ async def health(request):
     return reply({"status":"ready","pilot":not config.FARM_FEATURE_PUBLIC,
                   "menuReady":request.app[PILOT_MENU_READY],
                   "notificationsAvailable":config.FARM_NOTIFICATIONS_ENABLED,
-                  "profitableDeliveriesOnly":True,"fastTimers":True,"notificationCategories":len(prefs.CATEGORIES)})
+                  "profitableDeliveriesOnly":True,"fastTimers":True,"socialReminders":True,"notificationCategories":len(prefs.CATEGORIES)})
 
 
 def create_app(pilot_menu_ready=False):

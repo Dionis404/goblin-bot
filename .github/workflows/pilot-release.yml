@@ -1,4 +1,4 @@
-name: Restricted farm pilot v0.7.4
+name: Restricted farm pilot v0.7.5
 
 # A one-time tagged release for the owner-authorized live test of farm 62559.
 # Does not touch the website or its main branch; no public feature activation.
@@ -9,7 +9,7 @@ on:
     paths: ['.github/workflows/pilot-release.yml']
 
 concurrency:
-  group: goblin-bot-pilot-v074
+  group: goblin-bot-pilot-v075
   cancel-in-progress: false
 
 jobs:
@@ -18,6 +18,22 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: goblin_test
+          POSTGRES_USER: goblin_test
+          POSTGRES_PASSWORD: local_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U goblin_test -d goblin_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SOCIAL_REMINDER_TEST_DSN: postgresql://goblin_test:local_ci_only@127.0.0.1:5432/goblin_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,8 +64,8 @@ jobs:
       contents: write
       packages: write
     env:
-      RELEASE: v0.7.4
-      PREVIOUS: v0.7.3
+      RELEASE: v0.7.5
+      PREVIOUS: v0.7.4
       IMAGE: ghcr.io/dionis404/goblin-bot
     steps:
       - uses: actions/checkout@v4
@@ -107,7 +123,7 @@ jobs:
           set -euo pipefail
           for i in $(seq 1 36); do
             if curl -fsS --max-time 8 -H 'Cache-Control: no-cache' 'https://dev.goblincodex.fun/api/miniapp/health.json' > /tmp/health.json &&
-               jq -e '.status == "ready" and .pilot == true and .menuReady == true and .notificationsAvailable == true and .fastTimers == true and .notificationCategories == 32' /tmp/health.json >/dev/null; then
+               jq -e '.status == "ready" and .pilot == true and .menuReady == true and .notificationsAvailable == true and .fastTimers == true and .socialReminders == true and .notificationCategories == 32' /tmp/health.json >/dev/null; then
               code=$(curl -sS --max-time 8 -o /tmp/auth.json -w '%{http_code}' -X POST 'https://dev.goblincodex.fun/api/miniapp/account.json' \
                 -H 'Content-Type: application/json' --data '{"initData":"unsigned-pilot-smoke"}')
               if [[ "$code" == '401' ]] && jq -e '.status == "unauthorized"' /tmp/auth.json >/dev/null; then

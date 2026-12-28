@@ -54,7 +54,7 @@ def notification_diagnostics(row, now: datetime | None = None):
     def iso(value):
         return value.isoformat() if isinstance(value, datetime) else None
     quiet=quiet_until(now,row["utc_offset"],row["quiet_start"],row["quiet_end"])
-    mode="disabled" if not row["enabled"] else "no_categories" if not row["categories"] else "quiet" if quiet else "active"
+    mode="disabled" if not row["enabled"] else "no_categories" if not row["categories"] and row.get("social_reminder_minute") is None else "quiet" if quiet else "active"
     return {"mode":mode,"quietUntil":iso(quiet),"lastCheckAt":iso(row.get("last_check_at")),
             "lastCheckStatus":row.get("last_check_status"),"lastSnapshotAt":iso(row.get("last_snapshot_at")),
             "nextCheckAt":iso(row.get("next_check_at")),"lastDeliveryAt":iso(row.get("last_delivery_at")),
@@ -138,9 +138,12 @@ async def save_preferences(telegram_id: int, value: dict):
     return await p.fetchrow("""
         UPDATE goblin_farm_notifications
         SET enabled=$2, categories=$3::text[], utc_offset=$4,
-            quiet_start=$5,quiet_end=$6,fast_mode=COALESCE($8,fast_mode),revision=revision+1,
+            quiet_start=$5,quiet_end=$6,fast_mode=COALESCE($8,fast_mode),
+            social_reminder_minute=CASE WHEN $9 THEN $10::smallint ELSE social_reminder_minute END,
+            social_reminder_retry_at=CASE WHEN $9 THEN NULL ELSE social_reminder_retry_at END,revision=revision+1,
             next_check_at=now(),last_snapshot_at=NULL,
             notified=CASE WHEN enabled=$2 THEN notified ELSE '{}'::jsonb END
         WHERE telegram_id=$1 AND revision=$7 RETURNING *
     """, telegram_id,value["enabled"],value["categories"],value["utcOffset"],
-        value["quietStart"],value["quietEnd"],value["revision"],value.get("fastMode"))
+        value["quietStart"],value["quietEnd"],value["revision"],value.get("fastMode"),
+        "socialReminderMinute" in value,value.get("socialReminderMinute"))

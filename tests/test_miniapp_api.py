@@ -119,3 +119,11 @@ def test_validate_fast_mode_backward_compatible():
     assert api.validate_preferences(settings(fastMode=False))["fastMode"] is False
     assert api.validate_preferences(settings(fastMode=1)) is None
     assert api.validate_preferences(settings())==settings()
+
+
+def test_social_reminder_preference_is_optional_and_validated():
+    assert api.validate_preferences(settings(socialReminderMinute=1200))["socialReminderMinute"]==1200
+    assert api.validate_preferences(settings(socialReminderMinute=None))["socialReminderMinute"] is None
+    for value in (True, -1, 1440, "20:00", 1.5):
+        assert api.validate_preferences(settings(socialReminderMinute=value)) is None
+    assert api.validate_preferences(settings())==settings()

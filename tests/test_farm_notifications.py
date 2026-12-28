@@ -720,3 +720,86 @@ async def test_quiet_preview_refuses_stale_and_retries_definite_rejection(monkey
     await job.handle_row(conn,bot,row,now,1)
     bot.send_message.assert_awaited_once()
     assert any("SET quiet_preview_at=$3" in c.args[0] and c.args[3] is None for c in conn.execute.await_args_list)
+
+
+def test_social_reminder_local_time_quiet_and_dedup():
+    # 20:00 local UTC+5, not 20:00 UTC.
+    now=NOW+timedelta(hours=3)
+    row=record(social_reminder_minute=1200,categories=[],captured_at=None,data=None)
+    assert job.social_reminder_due(row,now)==now.date()
+    assert job.social_reminder_due(row,now-timedelta(seconds=1)) is None
+    assert job.social_reminder_due(row,now+timedelta(minutes=30)) is None
+    assert job.social_reminder_due({**row,"enabled":False},now) is None
+    assert job.social_reminder_due({**row,"quiet_start":1140,"quiet_end":480},now) is None
+    assert job.social_reminder_due({**row,"social_reminder_sent_day":now.date()},now) is None
+    assert job.social_reminder_due({**row,"social_reminder_retry_at":now+timedelta(minutes=1)},now) is None
+    assert job.social_reminder_due({**row,"social_reminder_sent_day":now.date()},now+timedelta(days=1)) is not None
+
+
+@pytest.mark.asyncio
+async def test_social_reminder_does_not_read_snapshot_or_queue():
+    now=NOW+timedelta(hours=3)
+    row=record(social_reminder_minute=1200,categories=[],captured_at=None,data=None)
+    conn=AsyncMock()
+    conn.fetchval.return_value=1
+    bot=AsyncMock()
+    await job.send_social_reminder(conn,bot,row,now)
+    bot.send_message.assert_awaited_once()
+    assert "Если сегодня ещё не помогал" in bot.send_message.await_args.args[1]
+    assert "social_reminder_sent_day" in conn.fetchval.await_args.args[0]
+    conn.execute.assert_not_awaited()
+    conn.fetchval.return_value=None
+    await job.send_social_reminder(conn,bot,row,now)
+    bot.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_social_reminder_pilot_gate(monkeypatch):
+    monkeypatch.setattr(job.config,"FARM_FEATURE_PUBLIC",False)
+    monkeypatch.setattr(job.config,"ADMIN_TELEGRAM_IDS",[1])
+    row=record(social_reminder_minute=1200,farm_id=999)
+    conn=AsyncMock();bot=AsyncMock()
+    await job.send_social_reminder(conn,bot,row,NOW+timedelta(hours=3))
+    conn.fetchval.assert_not_awaited()
+    bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_social_reminder_real_postgres_selection_and_reservation():
+    import os
+    import asyncpg
+    from pathlib import Path
+
+    dsn=os.getenv("SOCIAL_REMINDER_TEST_DSN")
+    if not dsn:
+        pytest.skip("isolated PostgreSQL service only")
+    conn=await asyncpg.connect(dsn)
+    try:
+        # Temporary tables only; never modify a persistent test or production table.
+        await conn.execute("""
+            CREATE TEMP TABLE farmers(telegram_id bigint PRIMARY KEY,farm_id bigint);
+            CREATE TEMP TABLE goblin_farm_notifications(
+                telegram_id bigint PRIMARY KEY,revision int DEFAULT 0,enabled boolean,
+                utc_offset int,quiet_start int,quiet_end int
+            );
+        """)
+        migration=Path(__file__).parent.parent/"migrations"/"019_social_reminder.sql"
+        await conn.execute(migration.read_text())
+        now=datetime.now(timezone.utc)
+        minute=now.hour*60+now.minute
+        await conn.execute("INSERT INTO farmers VALUES (1,62559),(2,123),(3,124),(4,125)")
+        await conn.execute("""
+            INSERT INTO goblin_farm_notifications
+            (telegram_id,enabled,utc_offset,quiet_start,quiet_end,social_reminder_minute)
+            VALUES (1,true,0,NULL,NULL,$1),(2,true,0,$1,($1+60)%1440,$1),
+                   (3,false,0,NULL,NULL,$1),(4,true,0,NULL,NULL,NULL)
+        """,minute)
+        bot=AsyncMock()
+        await job.run_social_reminders(conn,bot,now)
+        bot.send_message.assert_awaited_once()
+        assert bot.send_message.await_args.args[0]==1
+        assert await conn.fetchval("SELECT social_reminder_sent_day FROM goblin_farm_notifications WHERE telegram_id=1")==now.date()
+        await job.run_social_reminders(conn,bot,now)
+        bot.send_message.assert_awaited_once()
+    finally:
+        await conn.close()

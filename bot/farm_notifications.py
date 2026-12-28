@@ -40,6 +40,7 @@ def settings_view(row):
         f"Тихие часы: {quiet}\n"
         "За 30 минут до тишины напомню о делах, которые будут готовы в её первый час.\n"
         f"Часовой пояс: UTC{prefs.format_offset(row['utc_offset'])}\n"
+        f"Напоминание об уборке у друзей: {prefs.format_time(row['social_reminder_minute']) if row.get('social_reminder_minute') is not None else 'выключено'} (настройки в ЛК)\n"
         f"{diagnostics}\n"
         "Подскажу, когда пора собирать урожай, кормить питомцев или забирать готовые ресурсы. "
         "Соберу новые дела в одно сообщение и не буду повторяться.\n\n"
