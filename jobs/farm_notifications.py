@@ -35,7 +35,6 @@ MAX_SUBSCRIBERS = 20
 LOCK = 0x60B12
 PROJECT_CACHE_MAX = 256
 PROJECT_CACHE = OrderedDict()
-CATEGORY_TOPIC={"crops":"crops","fruit":"fruits","greenhouse":"greenhouse","mining":"mining","salt":"salt","flowers":"flowers","animals":"animals","pets":"pet-calculator","pet_food":"pet-calculator","pet_fetch":"pet-calculator","honey":"honey","cooking":"food","compost":"compost","machine":"cropmachine","ferment":"fermentation","traps":"crustaceans","cave":"cave","merchant":"cave","obsidian":"obsidian","power":"skills","deliveries":"operations","daily":"chests","restock":"operations","chores":"operations","bounties":"operations","fishing":"bait","digging":"digging","weather":"weather"}
 
 
 def classify(row):
@@ -181,21 +180,66 @@ def _num(value):
 # User-facing copy is separate from timer/dedup rules. Keep the game names,
 # count/quantity distinction and all estimates; never turn a forecast into a fact.
 HEADLINES = {
-    "crops":"🌻 Пора за урожаем!", "fruit":"🍎 Загляни во фруктовый сад!",
-    "greenhouse":"🌱 Теплица ждёт тебя", "mining":"⛏ Ресурсы снова доступны",
-    "salt":"🧂 Пора собирать соль", "honey":"🍯 Есть готовый мёд!",
+    "crops":"🌻 Пора за урожаем!", "fruit":"🍎 Пора во фруктовый сад!",
+    "greenhouse":"🌱 Загляни в теплицу!", "mining":"⛏ Пора за ресурсами!",
+    "salt":"🧂 Пора собирать соль", "honey":"🍯 Пора за мёдом!",
     "animals":"🐄 Животные ждут внимания", "pets":"🐾 Питомцам пора уделить внимание",
-    "flowers":"🌷 Пора собирать цветы!", "cooking":"🍳 На кухне что-то готово",
-    "compost":"🪱 Компост готов к сбору", "machine":"🚜 Урожай Crop Machine готов",
-    "craft":"🛠 Крафт завершён", "ferment":"🫙 Пора заглянуть в Aging Shed",
+    "flowers":"🌷 Пора собирать цветы!", "cooking":"🍳 Загляни на кухню!",
+    "compost":"🪱 Пора проверить компостеры!", "machine":"🚜 Пора к Crop Machine!",
+    "craft":"🛠 Загляни в мастерскую!", "ferment":"🫙 Пора заглянуть в Aging Shed",
     "traps":"🦀 Проверь ловушки!", "cave":"🍄 Есть дела в пещере",
-    "obsidian":"💎 Обсидиан ждёт сбора", "power":"⚡ Способности снова доступны",
+    "obsidian":"💎 Пора за обсидианом!", "power":"⚡ Проверь способности!",
     "deliveries":"📜 Выгодные доставки", "other":"🎁 Загляни за наградами",
     "daily":"🎁 Твой ежедневный сундук", "restock":"📦 Бесплатное пополнение магазина",
     "pet_food":"🐾 Питомцы ждут тебя!", "pet_fetch":"🐾 Добыча с питомцами",
     "merchant":"🍄 Торговец уже на месте!", "chores":"📜 Можно забрать награды за задания",
     "bounties":"📜 Есть что сдать по баунти", "fishing":"🎣 Ещё можно порыбачить",
     "digging":"🏖 Пора на раскопки", "weather":"🌦 Погода на ферме",
+}
+# One small, task-specific sentence adds context without timestamps,
+# explanations of the calculation or a generic technical footer.
+READY_INTRO = {
+    "crops":"Урожай поспел! Вот что можно собрать:",
+    "fruit":"Фрукты поспели! Вот что можно собрать:",
+    "greenhouse":"В теплице уже пора за урожаем:",
+    "mining":"Ресурсы восстановились. Вот что можно добыть:",
+    "salt":"Соляные участки готовы к сбору:",
+    "honey":"Ульи наполнились. Можно забирать мёд:",
+    "animals":"На ферме есть животные, которым пора уделить внимание:",
+    "pets":"Твои питомцы ждут внимания:",
+    "flowers":"Цветы уже распустились. Можно собирать:",
+    "cooking":"Блюда готовы. Не забудь забрать их:",
+    "compost":"Компостеры закончили работу. Можно забрать содержимое:",
+    "machine":"Машина закончила выращивать урожай:",
+    "craft":"В мастерской есть готовые заказы:",
+    "ferment":"Есть готовая продукция:",
+    "traps":"Можно проверить содержимое ловушек:",
+    "cave":"В пещере появились новые дела:",
+    "obsidian":"Можно забрать обсидиан из лавовых ям:",
+    "power":"Есть способности, которые можно использовать снова:",
+    "other":"Есть дела, которые можно выполнить:",
+    "deliveries":"Нашёл доставки, на которых можно заработать:",
+}
+CHECK_INTRO = {
+    "crops":"Похоже, урожай уже поспел. Вот что можно собрать:",
+    "fruit":"Похоже, фрукты уже поспели. Вот что можно собрать:",
+    "greenhouse":"Похоже, в теплице уже пора за урожаем:",
+    "mining":"Кажется, ресурсы уже восстановились. Посмотри, что можно добыть:",
+    "salt":"Похоже, соль уже готова к сбору:",
+    "honey":"Кажется, ульи уже наполнились:",
+    "animals":"Похоже, животным уже пора уделить внимание:",
+    "pets":"Кажется, питомцы ждут твоего внимания:",
+    "flowers":"Похоже, цветы уже распустились:",
+    "cooking":"Похоже, на кухне уже есть готовые блюда:",
+    "compost":"Похоже, компостеры уже закончили работу:",
+    "machine":"Кажется, урожай в машине уже можно забрать:",
+    "craft":"Похоже, в мастерской уже есть что забрать:",
+    "ferment":"Похоже, продукция уже готова:",
+    "traps":"Кажется, уже пора проверить ловушки:",
+    "cave":"Похоже, в пещере уже есть дела:",
+    "obsidian":"Похоже, обсидиан уже можно собрать:",
+    "power":"Кажется, способности уже доступны:",
+    "other":"Похоже, уже есть дела:",
 }
 COUNT_WORDS = {
     "crops":("грядка","грядки","грядок"), "fruit":("участок","участка","участков"),
@@ -340,7 +384,6 @@ def notification_text(farm_id, rows, captured, offset, *, plain=False):
     grouped=defaultdict(list)
     for row in rows:
         grouped[row["category"]].append(row)
-    site = 'https://sfl.goblincodex.fun' if config.FARM_FEATURE_PUBLIC else 'https://dev.goblincodex.fun'
     all_uncertain=bool(rows) and all(_uncertain_ready(r) for r in rows)
     single=len(grouped)==1
     escape=(lambda value:value) if plain else html.escape
@@ -349,14 +392,20 @@ def notification_text(farm_id, rows, captured, offset, *, plain=False):
     for category,title in prefs.CATEGORIES.items():
         values=grouped.get(category)
         if not values:continue
-        topic=CATEGORY_TOPIC.get(category)
         heading=HEADLINES.get(category,title) if single else title
-        if single and all_uncertain:
-            heading="🌻 Похоже, пора за урожаем!" if category=="crops" else "⏳ "+title+": пора проверить"
-        link=f"{site}/codex/pogoda-v-sunflower-land" if category=="weather" else f"{site}/codex?tab=mechanics&amp;ref={topic}&amp;farm={farm_id}"
-        heading=escape(heading)
-        if topic and not plain:
-            heading=f'<a href="{link}">{heading}</a>'
+        intro=""
+        if single:
+            if all_uncertain:
+                intro=CHECK_INTRO.get(category,"Похоже, уже пора заглянуть:")
+            elif any(_uncertain_ready(r) for r in values):
+                intro="Загляни на ферму: есть дела, которыми можно заняться."
+            else:
+                intro=READY_INTRO.get(category,"")
+            if category=="fruit" and any(r["action"]=="Пересадить" for r in values):
+                intro="Загляни в сад, похоже, растениям пора уделить внимание:" if all_uncertain else "В саду есть растения, которым пора уделить внимание:"
+        heading=bold(escape(heading))
+        if intro:
+            heading+="\n\n"+escape(intro)
         combined={}
         for item in values:
             key=(item["label"],item["action"],item.get("facility"),item["quantityType"],_uncertain_ready(item),item.get("requirements"),item.get("detail"))
@@ -370,7 +419,7 @@ def notification_text(farm_id, rows, captured, offset, *, plain=False):
         for item in combined.values():
             prefix="Возможно: " if _uncertain_ready(item) and not all_uncertain else ""
             lines.append("• "+escape(prefix+_notification_line(item,captured,offset)))
-        sections.append((bold(heading),lines))
+        sections.append((heading,lines))
     text="" if single else bold("⏳ Похоже, пора заглянуть на ферму!" if all_uncertain else "🌻 На ферме появились новые дела!")
     truncated=False
     for heading,lines in sections:
@@ -611,15 +660,7 @@ async def handle_row(conn,bot,row,now,request_budget):
         return requested
     if new:
         try:
-            from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
-            if config.MINIAPP_URL and config.MINIAPP_API_ENABLED:
-                sep="&" if "?" in config.MINIAPP_URL else "?"
-                keyboard=[[InlineKeyboardButton(text="🌻 Моя ферма",web_app=WebAppInfo(url=config.MINIAPP_URL))],
-                          [InlineKeyboardButton(text="⚙️ Настроить уведомления",web_app=WebAppInfo(url=config.MINIAPP_URL+sep+"tab=notify"))]]
-            else:
-                keyboard=[[InlineKeyboardButton(text="⚙️ Настроить уведомления",callback_data="farm_notify:menu")]]
             await bot.send_message(row["telegram_id"],notification_text(row["farm_id"],new,captured,row["utc_offset"]),
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),
                 disable_web_page_preview=True)
         except TelegramRetryAfter as exc:
             # Telegram explicitly rejected the request, so retry on a new pass.
@@ -637,7 +678,7 @@ async def handle_row(conn,bot,row,now,request_budget):
                 # on uncertain timeouts. Avoid untrusted markup or long payload.
                 plain=notification_plain(row["farm_id"],new,captured,row["utc_offset"])
                 await bot.send_message(row["telegram_id"],plain,parse_mode=None,
-                    reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),disable_web_page_preview=True)
+                    disable_web_page_preview=True)
             except TelegramRetryAfter as exc:
                 await conn.execute("""
                     UPDATE goblin_farm_notifications SET notified=$3,last_snapshot_at=$4,next_check_at=$5

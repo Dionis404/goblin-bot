@@ -149,6 +149,7 @@ async def test_worker_send_once_persist_and_same_snapshot(monkeypatch):
     row=record()
     assert await job.handle_row(conn,bot,row,NOW,2)==0
     bot.send_message.assert_awaited_once()
+    assert bot.send_message.await_args.kwargs.get("reply_markup") is None
     reserved=conn.fetchval.await_args.args
     assert reserved[3] and reserved[4]==NOW
     # New worker/restart picks up persisted state.
@@ -197,7 +198,7 @@ def test_only_verified_profitable_delivery():
     new,state=job.new_events(events,{})
     text=job.notification_text(62559,new,NOW,300)
     assert "Выгодные доставки" in text and "+0,3 FLOWER" in text and "10 Wood" in text
-    assert "ref=operations" in text and "farm=62559" in text
+    assert "Нашёл доставки" in text and "https://" not in text
     # Change in market profit does not send the same order again.
     rows2=job.profitable_delivery_rows(delivery_payload(profit=.4,reward=.6),NOW)
     updated,_=job.get_events(rows2,{"deliveries"},NOW)
@@ -368,7 +369,7 @@ async def test_real_weather_bundles_and_weather_link():
     new,state=job.new_events(events,{})
     assert len(new)==1
     assert "Солнечный дождь" in job.notification_text(62559,new,NOW,300)
-    assert "codex/pogoda-v-sunflower-land" in job.notification_text(62559,new,NOW,300)
+    assert "https://" not in job.notification_text(62559,new,NOW,300)
     assert job.new_events(events,state)[0]==[]
 
 def test_friendly_copy_for_all_30_categories():
@@ -389,10 +390,12 @@ def test_friendly_copy_for_all_30_categories():
     assert "меньше 0,000001 FLOWER" in job.notification_text(62559,[rows[-1]],NOW,300)
     forecast=job.notification_text(62559,[{**base,"predicted":True}],NOW,300)
     assert "Похоже" in forecast and "по таймеру" not in forecast and "с последней проверки" not in forecast
-    assert job.notification_plain(62559,[{**base,"predicted":True}],NOW,300) == "🌻 Похоже, пора за урожаем!\n• Перец: 44 грядки, ≈ 88,2 шт."
-    assert job.notification_plain(62559,[{**base,"approx":False,"quantityType":"exact"}],NOW,300) == "🌻 Пора за урожаем!\n• Перец: 44 грядки, 88,2 шт."
+    assert job.notification_plain(62559,[{**base,"predicted":True}],NOW,300) == "🌻 Пора за урожаем!\n\nПохоже, урожай уже поспел. Вот что можно собрать:\n• Перец: 44 грядки, ≈ 88,2 шт."
+    assert job.notification_plain(62559,[{**base,"approx":False,"quantityType":"exact"}],NOW,300) == "🌻 Пора за урожаем!\n\nУрожай поспел! Вот что можно собрать:\n• Перец: 44 грядки, 88,2 шт."
     mixed=job.notification_plain(62559,[{**base,"label":"Перец","approx":False,"quantityType":"exact"},{**base,"label":"Брокколи","predicted":True}],NOW,300)
     assert "Возможно: Брокколи" in mixed and "Возможно: Перец" not in mixed
+    banana={**base,"category":"fruit","label":"Банан","name":"Banana","count":1,"quantity":1.7,"predicted":True}
+    assert job.notification_plain(62559,[banana],NOW,300) == "🍎 Пора во фруктовый сад!\n\nПохоже, фрукты уже поспели. Вот что можно собрать:\n• Банан: 1 участок, ≈ 1,7 шт."
     partial=job.notification_text(62559,[{**base,"count":3,"quantity":None}],NOW,300)
     assert "3 грядки" in partial and "шт." not in partial
     assert "пора" in job.notification_text(62559,[{**base,"category":"fruit","label":"Яблоко","action":"Пересадить","quantity":None}],NOW,300).lower()
@@ -404,7 +407,7 @@ def test_weather_local_time_and_safe_digest_length():
     now=datetime(2026,12,31,23,0,tzinfo=timezone.utc)
     text=job.notification_text(62559,[base],now,300)
     assert "скоро начнётся" in text and "01.01, 07:00" in text
-    assert "UTC" not in text and "codex/pogoda-v-sunflower-land" in text
+    assert "UTC" not in text and "https://" not in text
     crops=[{**base,"category":"crops","label":str(i)+"<>&"*30,"action":"","count":11,
             "quantity":123,"quantityType":"exact"} for i in range(120)]
     text=job.notification_text(62559,crops,NOW,300)
@@ -412,3 +415,17 @@ def test_weather_local_time_and_safe_digest_length():
     assert text.count("<a href=")==text.count("</a>") and "И ещё несколько дел" in text
     assert "codex/farms?id=62559" not in text and "проверено" not in text
     assert len(job.notification_plain(62559,crops,NOW,300))<4096
+
+@pytest.mark.asyncio
+async def test_notification_plain_fallback_has_no_buttons(monkeypatch):
+    from aiogram.methods import SendMessage
+    conn=MagicMock(fetchval=AsyncMock(return_value=1),execute=AsyncMock())
+    bad_request=job.TelegramBadRequest(method=SendMessage(chat_id=1,text="x"),message="Rejected")
+    bot=MagicMock(send_message=AsyncMock(side_effect=[bad_request,None]))
+    monkeypatch.setattr(job,"project",AsyncMock(return_value=[timer()]))
+    await job.handle_row(conn,bot,record(),NOW,2)
+    assert bot.send_message.await_count==2
+    for sent in bot.send_message.await_args_list:
+        assert sent.kwargs.get("reply_markup") is None
+        assert "https://" not in sent.args[1] and "проверено" not in sent.args[1]
+    assert bot.send_message.await_args.kwargs["parse_mode"] is None
