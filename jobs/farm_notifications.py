@@ -246,9 +246,12 @@ async def handle_row(conn,bot,row,now,request_budget):
         return 0
     if new:
         try:
-            from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+            from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
+            button = (InlineKeyboardButton(text="⚙️ Личный кабинет",web_app=WebAppInfo(url=config.MINIAPP_URL))
+                      if config.MINIAPP_URL and config.MINIAPP_API_ENABLED else
+                      InlineKeyboardButton(text="⚙️ Настроить уведомления",callback_data="farm_notify:menu"))
             await bot.send_message(row["telegram_id"],notification_text(row["farm_id"],new,captured,row["utc_offset"]),
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⚙️ Настроить уведомления",callback_data="farm_notify:menu")]]),
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]),
                 disable_web_page_preview=True)
         except TelegramRetryAfter as exc:
             # Telegram explicitly rejected the request, so retry on a new pass.

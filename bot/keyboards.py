@@ -1,4 +1,5 @@
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+from shared import config
 
 
 def confirm_keyboard(farm_id: int) -> InlineKeyboardMarkup:
@@ -53,9 +54,10 @@ def unlink_keyboard(farm_id: int) -> InlineKeyboardMarkup:
 def menu_keyboard(tickets_tracked: bool) -> InlineKeyboardMarkup:
     """Главное меню фермера: готовность фермы и лидерборд тикетов."""
     label = "🎟 Отключить отслеживание тикетов" if tickets_tracked else "🎟 Включить отслеживание тикетов"
+    app_button = InlineKeyboardButton(text="🌻 Личный кабинет", web_app=WebAppInfo(url=config.MINIAPP_URL)) if config.MINIAPP_URL and config.MINIAPP_API_ENABLED else InlineKeyboardButton(text="🌻 Уведомления фермы", callback_data="farm_notify:menu")
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="🌻 Уведомления фермы", callback_data="farm_notify:menu")],
+            [app_button],
             [
                 InlineKeyboardButton(
                     text=label,

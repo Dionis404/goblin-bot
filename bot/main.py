@@ -11,7 +11,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
-from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeDefault
+from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeDefault, MenuButtonWebApp, WebAppInfo
 
 from bot.channel import router as channel_router
 from bot.handlers import router
@@ -234,8 +234,22 @@ async def main():
     await bot.set_my_commands(commands, scope=BotCommandScopeDefault())
     await bot.set_my_commands(commands, scope=BotCommandScopeAllPrivateChats())
 
+    if config.MINIAPP_URL and config.MINIAPP_API_ENABLED:
+        try:
+            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(
+                text="Моя ферма",web_app=WebAppInfo(url=config.MINIAPP_URL)))
+        except Exception:
+            log.warning("Mini App menu button unavailable; bot continues")
+
     # Прогреваем пул соединений
     await db.get_pool()
+
+    from bot.miniapp_api import start_api
+    try:
+        miniapp_runner = await start_api()
+    except Exception:
+        log.exception("Mini App API unavailable; bot continues")
+        miniapp_runner = None
 
     from jobs.sfl_announcements import run_announcements_loop
     from jobs.farm_notifications import run_loop as farm_notifications_loop
@@ -267,6 +281,8 @@ async def main():
         lp_leaderboard_task.cancel()
         chapter_reset_task.cancel()
         await asyncio.gather(announcements_task, farm_notifications_task, return_exceptions=True)
+        if miniapp_runner:
+            await miniapp_runner.cleanup()
         await db.close_pool()
 
 

@@ -87,3 +87,17 @@ async def set_quiet(telegram_id: int, start: int | None, end: int | None, offset
           last_snapshot_at=NULL
         WHERE telegram_id=$1 RETURNING *
     """, telegram_id, start, end, offset)
+
+
+async def save_preferences(telegram_id: int, value: dict):
+    """Atomic Mini App save, guarded by auth-derived binding + optimistic revision."""
+    p = await db.get_pool()
+    return await p.fetchrow("""
+        UPDATE goblin_farm_notifications
+        SET enabled=$2, categories=$3::text[], utc_offset=$4,
+            quiet_start=$5,quiet_end=$6,revision=revision+1,
+            next_check_at=now(),last_snapshot_at=NULL,
+            notified=CASE WHEN enabled=$2 THEN notified ELSE '{}'::jsonb END
+        WHERE telegram_id=$1 AND revision=$7 RETURNING *
+    """, telegram_id,value["enabled"],value["categories"],value["utcOffset"],
+        value["quietStart"],value["quietEnd"],value["revision"])

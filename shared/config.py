@@ -20,6 +20,13 @@ def env_flag(name: str, default: bool) -> bool:
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 TELEGRAM_PROXY = os.environ.get("TELEGRAM_PROXY", "").strip() or None
 FARM_NOTIFICATIONS_ENABLED = env_flag("FARM_NOTIFICATIONS_ENABLED", True)
+# API stays inside the docker shared-net. Mini App buttons are enabled only
+# when its HTTPS URL is explicitly configured after the website release.
+MINIAPP_API_ENABLED = env_flag("MINIAPP_API_ENABLED", True)
+MINIAPP_API_PORT = int(os.environ.get("MINIAPP_API_PORT", "8088"))
+MINIAPP_URL = os.environ.get("MINIAPP_URL", "").strip()
+if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
+    MINIAPP_URL = ""
 
 # --- PostgreSQL (postgres-main, БД sfl) ---
 DB_HOST = os.environ.get("DB_HOST", "postgres-main")

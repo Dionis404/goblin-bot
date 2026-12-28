@@ -2,7 +2,7 @@
 import re
 from aiogram import F, Router
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, Message, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import CallbackQuery, Message, InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 from shared import config, farm_notifications as prefs
 
 router = Router()
@@ -32,6 +32,8 @@ def settings_view(row):
     choices = [button(("✅ " if k in categories else "▫️ ")+label, "cat:"+k)
                for k,label in prefs.CATEGORIES.items()]
     rows = [[button("🔕 Выключить" if enabled else "🔔 Включить", "off" if enabled else "on")]]
+    if config.MINIAPP_URL and config.MINIAPP_API_ENABLED:
+        rows.insert(0,[InlineKeyboardButton(text="🌻 Настройки в личном кабинете",web_app=WebAppInfo(url=config.MINIAPP_URL))])
     rows.extend([choices[i:i+2] for i in range(0,len(choices),2)])
     rows.append([button("Выбрать всё","all"),button("Снять всё","none")])
     rows.append([button("🌙 00:00–08:00", "quiet"),button("Без тихих часов", "loud")])
