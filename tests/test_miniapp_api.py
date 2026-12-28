@@ -10,6 +10,11 @@ from unittest.mock import AsyncMock
 from bot import miniapp_api as api
 from shared import farm_notifications as prefs
 
+@pytest.fixture(autouse=True)
+def public_mode_for_existing_tests(monkeypatch):
+    monkeypatch.setattr(api.config,"FARM_FEATURE_PUBLIC",True)
+
+
 TOKEN="123456:synthetic-token"
 NOW=1798459200
 UID=2**40+123

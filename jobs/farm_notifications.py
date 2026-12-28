@@ -155,7 +155,8 @@ def notification_text(farm_id, rows, captured, offset):
                 line+=f" · {qualifier}{_num(q)} {unit}"
             if item["approx"]: any_approx=True
             body.append(line)
-    tail=("\n\nВремя некоторых механик расчётное." if any_approx else "")+f'\n<a href="https://sfl.goblincodex.fun/codex/farms?id={farm_id}">Открыть ферму в GoblinCodex</a>'
+    site = 'https://sfl.goblincodex.fun' if config.FARM_FEATURE_PUBLIC else 'https://dev.goblincodex.fun'
+    tail=("\n\nВремя некоторых механик расчётное." if any_approx else "")+f'\n<a href="{site}/codex/farms?id={farm_id}">Открыть ферму в GoblinCodex</a>'
     # Telegram counts length after HTML processing; conservative raw size limit.
     text=head
     truncated=False
@@ -209,6 +210,8 @@ async def _reserve(conn,row,state,captured,next_check):
 
 
 async def handle_row(conn,bot,row,now,request_budget):
+    if not config.farm_feature_allowed(row["farm_id"],row["telegram_id"]):
+        return 0
     start_mono=time.monotonic()
     quiet=prefs.quiet_until(now,row["utc_offset"],row["quiet_start"],row["quiet_end"])
     if quiet or not row["categories"]:
@@ -282,8 +285,9 @@ async def run_once(bot):
                 JOIN farmers f USING (telegram_id)
                 LEFT JOIN farm_cache c ON c.farm_id=f.farm_id
                 WHERE n.enabled AND n.next_check_at<=now()
+                  AND ($2::boolean OR (f.farm_id=ANY($3::bigint[]) AND f.telegram_id=ANY($4::bigint[])))
                 ORDER BY n.next_check_at,n.telegram_id LIMIT $1
-            """,MAX_SUBSCRIBERS)
+            """,MAX_SUBSCRIBERS,config.FARM_FEATURE_PUBLIC,list(config.FARM_FEATURE_TEST_IDS),list(config.ADMIN_TELEGRAM_IDS))
             budget=MAX_REQUESTS_PER_PASS
             for row in rows:
                 now=datetime.now(timezone.utc)

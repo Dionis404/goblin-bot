@@ -11,7 +11,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
-from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeDefault, MenuButtonWebApp, WebAppInfo
+from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeDefault, BotCommandScopeChat, MenuButtonWebApp, WebAppInfo
 
 from bot.channel import router as channel_router
 from bot.handlers import router
@@ -187,6 +187,37 @@ async def tickets_excluded_reset_loop() -> None:
         await asyncio.sleep(CHAPTER_RESET_CHECK_INTERVAL_SEC)
 
 
+async def configure_farm_menu(bot, commands):
+    if not config.FARM_NOTIFICATIONS_ENABLED:
+        return False
+    extra = BotCommand(command="farm_notify", description="Уведомления о готовности фермы")
+    if config.FARM_FEATURE_PUBLIC:
+        if config.MINIAPP_URL and config.MINIAPP_API_ENABLED:
+            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(
+                text="Моя ферма",web_app=WebAppInfo(url=config.MINIAPP_URL)))
+        return True
+    configured = 0
+    for farm_id in config.FARM_FEATURE_TEST_IDS:
+        farmer = await db.get_farmer_by_farm(farm_id)
+        if not farmer or not config.farm_feature_allowed(farm_id,farmer["telegram_id"]):
+            log.warning("Pilot binding is absent or not an authorized admin")
+            continue
+        uid=farmer["telegram_id"]
+        await bot.set_my_commands([*commands,extra],scope=BotCommandScopeChat(chat_id=uid))
+        if config.MINIAPP_URL and config.MINIAPP_API_ENABLED:
+            accepted=await bot.set_chat_menu_button(chat_id=uid,menu_button=MenuButtonWebApp(
+                text="Моя ферма",web_app=WebAppInfo(url=config.MINIAPP_URL)))
+            if accepted is False:
+                continue
+            actual=await bot.get_chat_menu_button(chat_id=uid)
+            if not isinstance(actual,MenuButtonWebApp) or actual.web_app.url!=config.MINIAPP_URL:
+                log.warning("Pilot menu could not be verified")
+                continue
+            configured+=1
+        log.info("Farm pilot menu configured for authorized farm %s",farm_id)
+    return configured>0 and configured==len(config.FARM_FEATURE_TEST_IDS)
+
+
 async def main():
     if not config.BOT_TOKEN:
         raise RuntimeError(
@@ -224,29 +255,28 @@ async def main():
     # такой scope перекрывает Default, поэтому очищаем оба явно перед записью новых.
     commands = [
         BotCommand(command="start", description="Привязать ферму"),
-        BotCommand(command="farm_notify", description="Уведомления о готовности фермы"),
         BotCommand(command="tracking_lb", description="Отслеживание лидерборда тикетов"),
         BotCommand(command="tracking_on", description="Включить отслеживание тикетов"),
         BotCommand(command="tracking_off", description="Выключить отслеживание тикетов"),
     ]
+    if config.FARM_FEATURE_PUBLIC and config.FARM_NOTIFICATIONS_ENABLED:
+        commands.append(BotCommand(command="farm_notify",description="Уведомления о готовности фермы"))
     await bot.delete_my_commands(scope=BotCommandScopeDefault())
     await bot.delete_my_commands(scope=BotCommandScopeAllPrivateChats())
     await bot.set_my_commands(commands, scope=BotCommandScopeDefault())
     await bot.set_my_commands(commands, scope=BotCommandScopeAllPrivateChats())
 
-    if config.MINIAPP_URL and config.MINIAPP_API_ENABLED:
-        try:
-            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(
-                text="Моя ферма",web_app=WebAppInfo(url=config.MINIAPP_URL)))
-        except Exception:
-            log.warning("Mini App menu button unavailable; bot continues")
-
-    # Прогреваем пул соединений
+    # Прогреваем пул соединений до настройки персонального меню пилота.
     await db.get_pool()
+    pilot_menu_ready=False
+    try:
+        pilot_menu_ready=await configure_farm_menu(bot,commands)
+    except Exception:
+        log.warning("Mini App menu button unavailable; bot continues")
 
     from bot.miniapp_api import start_api
     try:
-        miniapp_runner = await start_api()
+        miniapp_runner = await start_api(pilot_menu_ready=pilot_menu_ready)
     except Exception:
         log.exception("Mini App API unavailable; bot continues")
         miniapp_runner = None

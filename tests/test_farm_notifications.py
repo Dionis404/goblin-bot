@@ -7,6 +7,11 @@ from bot import farm_notifications as ui
 from jobs import farm_notifications as job
 from shared import farm_notifications as prefs
 
+@pytest.fixture(autouse=True)
+def public_mode_for_existing_tests(monkeypatch):
+    monkeypatch.setattr(job.config,"FARM_FEATURE_PUBLIC",True)
+
+
 NOW = datetime(2026,12,28,12,0,tzinfo=timezone.utc)
 MS = int(NOW.timestamp()*1000)
 
@@ -86,7 +91,7 @@ def test_nightly_wrapper_not_live():
 def test_menu_and_safe_message():
     text,keyboard=ui.settings_view(record())
     assert "20" in text
-    assert sum(button.callback_data.startswith("farm_notify:cat:")
+    assert sum((button.callback_data or "").startswith("farm_notify:cat:")
                for row in keyboard.inline_keyboard for button in row)==20
     events,_=job.get_events([timer(label="<Wheat>")],{"crops"},NOW)
     new,_=job.new_events(events,{})
@@ -163,6 +168,7 @@ async def test_worker_revision_change_invalidates_send(monkeypatch):
 @pytest.mark.asyncio
 async def test_unbound_command_does_not_subscribe(monkeypatch):
     monkeypatch.setattr(ui.config,"FARM_NOTIFICATIONS_ENABLED",True)
+    monkeypatch.setattr(ui,"allowed_farmer",AsyncMock(return_value=None))
     monkeypatch.setattr(prefs,"get_settings",AsyncMock(return_value=None))
     message=MagicMock(answer=AsyncMock())
     message.from_user.id=123

@@ -3,11 +3,16 @@ import re
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message, InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
-from shared import config, farm_notifications as prefs
+from shared import config, db, farm_notifications as prefs
 
 router = Router()
 router.message.filter(F.chat.type == "private")
 router.callback_query.filter(F.message.chat.type == "private")
+
+
+async def allowed_farmer(uid):
+    farmer = await db.get_farmer_by_telegram(uid)
+    return farmer if farmer and config.farm_feature_allowed(farmer["farm_id"], uid) else None
 
 
 def settings_view(row):
@@ -45,6 +50,9 @@ async def cmd_farm_notify(message: Message):
     if not config.FARM_NOTIFICATIONS_ENABLED:
         await message.answer("Уведомления фермы пока недоступны.")
         return
+    if not await allowed_farmer(message.from_user.id):
+        await message.answer("Сначала привяжи ферму через /start." if config.FARM_FEATURE_PUBLIC else "Уведомления пока проходят тестирование.")
+        return
     row = await prefs.get_settings(message.from_user.id)
     if row is None:
         await message.answer("Сначала привяжи ферму через /start.")
@@ -73,6 +81,9 @@ async def cmd_farm_quiet(message: Message):
     if not config.FARM_NOTIFICATIONS_ENABLED:
         await message.answer("Уведомления фермы пока недоступны.")
         return
+    if not await allowed_farmer(message.from_user.id):
+        await message.answer("Сначала привяжи ферму через /start." if config.FARM_FEATURE_PUBLIC else "Уведомления пока проходят тестирование.")
+        return
     row = await prefs.get_settings(message.from_user.id)
     if row is None:
         await message.answer("Сначала привяжи ферму через /start.")
@@ -95,6 +106,9 @@ async def callback_settings(callback: CallbackQuery):
         await callback.answer("Уведомления пока недоступны.",show_alert=True)
         return
     uid=callback.from_user.id
+    if not await allowed_farmer(uid):
+        await callback.answer("Уведомления пока проходят тестирование.",show_alert=True)
+        return
     row=await prefs.get_settings(uid)
     if not row:
         await callback.answer("Сначала привяжи ферму через /start.",show_alert=True)

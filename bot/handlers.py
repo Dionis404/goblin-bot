@@ -29,6 +29,10 @@ COMMUNITY_CHAT_URL = "https://t.me/+hSm5ZeGb7ohhYzhi"
 BIND_NOTIFY_KEY = "bind_notify_enabled"
 
 
+def _farm_access(farmer) -> bool:
+    return config.farm_feature_allowed(farmer["farm_id"], farmer["telegram_id"])
+
+
 def _is_admin(user_id: int) -> bool:
     return user_id in config.ADMIN_TELEGRAM_IDS
 
@@ -59,9 +63,9 @@ async def cmd_start(message: Message):
             f"Ты уже привязал ферму <b>#{existing['farm_id']}</b> "
             f"(<b>{esc(existing['game_username'], empty='без ника')}</b>).\n"
             f"Изменить привязанную ферму нельзя.\n\n"
-            f"Уведомления фермы — /farm_notify.\n"
-            f"Отслеживание лидерборда тикетов — команда /tracking_lb.",
-            reply_markup=menu_keyboard(existing["tickets_tracked"]),
+            + ("Уведомления фермы — /farm_notify.\n" if _farm_access(existing) else "")
+            + f"Отслеживание лидерборда тикетов — команда /tracking_lb.",
+            reply_markup=menu_keyboard(existing["tickets_tracked"], _farm_access(existing)),
         )
         return
 
@@ -188,9 +192,9 @@ async def confirm_farm(callback: CallbackQuery):
             f"✅ Готово! Ферма <b>#{farm_id}</b> "
             f"(<b>{esc(farm['username'], empty='без ника')}</b>) привязана к тебе.\n\n"
             f"Теперь ты в сообществе GoblinCodex 🎉\n\n"
-            f"Уведомления фермы — /farm_notify.\n"
-            f"Отслеживание лидерборда тикетов — команда /tracking_lb.",
-            reply_markup=menu_keyboard(tickets_tracked=False),
+            + ("Уведомления фермы — /farm_notify.\n" if config.farm_feature_allowed(farm_id, callback.from_user.id) else "")
+            + f"Отслеживание лидерборда тикетов — команда /tracking_lb.",
+            reply_markup=menu_keyboard(tickets_tracked=False, farm_access=config.farm_feature_allowed(farm_id, callback.from_user.id)),
         )
         await _notify_admin_about_bind(callback, farm_id, farm["username"])
     elif status == "telegram_taken":
@@ -496,7 +500,7 @@ async def cmd_tracking_lb(message: Message):
 
     await message.answer(
         _tracking_status_text(farmer, farmer["tickets_tracked"]),
-        reply_markup=menu_keyboard(farmer["tickets_tracked"]),
+        reply_markup=menu_keyboard(farmer["tickets_tracked"], _farm_access(farmer)),
     )
 
 
@@ -509,7 +513,7 @@ async def cmd_tracking_on(message: Message):
         )
         return
     await message.answer(
-        _tracking_status_text(farmer, True), reply_markup=menu_keyboard(True)
+        _tracking_status_text(farmer, True), reply_markup=menu_keyboard(True, _farm_access(farmer))
     )
 
 
@@ -522,7 +526,7 @@ async def cmd_tracking_off(message: Message):
         )
         return
     await message.answer(
-        _tracking_status_text(farmer, False), reply_markup=menu_keyboard(False)
+        _tracking_status_text(farmer, False), reply_markup=menu_keyboard(False, _farm_access(farmer))
     )
 
 
@@ -536,7 +540,7 @@ async def toggle_tickets_tracking(callback: CallbackQuery):
 
     await callback.message.edit_text(
         _tracking_status_text(farmer, enabled),
-        reply_markup=menu_keyboard(enabled),
+        reply_markup=menu_keyboard(enabled, _farm_access(farmer)),
     )
     await callback.answer()
 
@@ -733,7 +737,7 @@ async def cmd_track(message: Message):
             farmer["telegram_id"],
             "Админ изменил настройку отслеживания тикетов.\n\n"
             + _tracking_status_text(farmer, enabled),
-            reply_markup=menu_keyboard(enabled),
+            reply_markup=menu_keyboard(enabled, _farm_access(farmer)),
         )
     except Exception:
         log.exception("Не удалось уведомить игрока %s о смене отслеживания", farmer["telegram_id"])

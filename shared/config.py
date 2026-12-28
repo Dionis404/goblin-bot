@@ -24,7 +24,16 @@ FARM_NOTIFICATIONS_ENABLED = env_flag("FARM_NOTIFICATIONS_ENABLED", True)
 # when its HTTPS URL is explicitly configured after the website release.
 MINIAPP_API_ENABLED = env_flag("MINIAPP_API_ENABLED", True)
 MINIAPP_API_PORT = int(os.environ.get("MINIAPP_API_PORT", "8088"))
-MINIAPP_URL = os.environ.get("MINIAPP_URL", "").strip()
+# This tagged pilot is intentionally hard-locked to one farm and dev URL.
+# No runtime environment variable can turn this release into a public rollout.
+# A later, explicitly approved code release can remove the guard.
+PILOT_RELEASE = True
+FARM_FEATURE_PUBLIC = False if PILOT_RELEASE else env_flag("FARM_FEATURE_PUBLIC", False)
+FARM_FEATURE_TEST_IDS = {62559} if PILOT_RELEASE else {
+    int(x) for x in os.environ.get("FARM_FEATURE_TEST_IDS", "").split(",")
+    if x.strip().isdigit() and 0 < int(x) < 2**63
+}
+MINIAPP_URL = "https://dev.goblincodex.fun/miniapp" if PILOT_RELEASE else os.environ.get("MINIAPP_URL", "").strip()
 if MINIAPP_URL and not MINIAPP_URL.startswith("https://"):
     MINIAPP_URL = ""
 
@@ -71,6 +80,13 @@ API_RETRY_BACKOFF = float(os.environ.get("API_RETRY_BACKOFF", "2"))   # базо
 ADMIN_TELEGRAM_IDS = {
     int(x) for x in os.environ.get("ADMIN_TELEGRAM_IDS", "").split(",") if x.strip()
 }
+
+def farm_feature_allowed(farm_id: int, telegram_id: int) -> bool:
+    """Fail closed: pilot requires both the selected farm and an existing admin."""
+    return FARM_FEATURE_PUBLIC or (
+        farm_id in FARM_FEATURE_TEST_IDS and telegram_id in ADMIN_TELEGRAM_IDS
+    )
+
 
 # --- Уведомления о подписке/отписке от канала @URGSFL ---
 # Кому в личку слать уведомления и кто командой /subscriber_notify управляет тогглом.

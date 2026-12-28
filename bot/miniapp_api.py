@@ -93,6 +93,8 @@ async def account(request):
     farmer = await db.get_farmer_by_telegram(uid)
     if farmer is None:
         return reply({"status":"unbound"},404)
+    if not config.farm_feature_allowed(farmer["farm_id"],uid):
+        return reply({"status":"forbidden"},403)
     if update:
         patch = validate_preferences(body["settings"])
         if patch is None:
@@ -124,16 +126,29 @@ async def protect(request, handler):
         return reply({"status":"unavailable"},503)
 
 
-def create_app():
+PILOT_MENU_READY = web.AppKey("pilot_menu_ready", bool)
+
+
+async def health(request):
+    # No personal data, IDs, secrets, or settings. Only an internal readiness
+    # flag based on the verified Telegram menu registration during startup.
+    return reply({"status":"ready","pilot":not config.FARM_FEATURE_PUBLIC,
+                  "menuReady":request.app[PILOT_MENU_READY],
+                  "notificationsAvailable":config.FARM_NOTIFICATIONS_ENABLED})
+
+
+def create_app(pilot_menu_ready=False):
     app=web.Application(client_max_size=MAX_BODY,middlewares=[protect])
+    app[PILOT_MENU_READY]=bool(pilot_menu_ready)
     app.router.add_post("/miniapp/account",account)
+    app.router.add_get("/miniapp/health",health)
     return app
 
 
-async def start_api():
+async def start_api(pilot_menu_ready=False):
     if not config.MINIAPP_API_ENABLED:
         return None
-    runner = web.AppRunner(create_app(), access_log=None)
+    runner = web.AppRunner(create_app(pilot_menu_ready), access_log=None)
     await runner.setup()
     try:
         await web.TCPSite(runner,"0.0.0.0",config.MINIAPP_API_PORT).start()

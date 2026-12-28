@@ -43,11 +43,18 @@ Telegram-бот сообщества [GoblinCodex](https://goblincodex.fun) — 
 - Общие расчёты берутся из готового движка сайта, а не переопределяются в Python. `readiness/engine.mjs` — сгенерированный автономный модуль из зафиксированной версии GoblinCodex. Для обновления: установить зависимости точной рабочей копии сайта, выполнить `node scripts/sync_readiness.mjs ../goblincodex <40-символьный SHA>` и прогнать тесты. Требуется Node 22+ (в Docker включён).
 - Флаг `FARM_NOTIFICATIONS_ENABLED=false` отключает и меню, и фоновые проверки без удаления настроек. Сама подписка всегда добровольная.
 
+## Restricted pilot
+
+This version hard-locks `PILOT_RELEASE=True` to farm #62559 and the dev URL: the
+Mini App, commands, worker and menu are restricted to the already-bound
+Telegram administrator of the selected farm. Other users keep their current
+menu and receive no farm readiness messages. Runtime environment cannot broaden the allowlist or change the pilot URL. Public rollout requires a separately approved code release removing the pilot guard.
+
 ## Telegram Mini App
 
 - Личный кабинет сайта работает через внутренний `POST http://goblin-bot:8088/miniapp/account` (в общей Docker-сети, без проброса внешнего порта).
 - Telegram `initData` проверяется HMAC-SHA256 токеном бота, с ограничением времени и запретом дублирующихся полей. Пользователь определяется только подписанным Telegram ID, настройки сохраняются по существующей привязке фермы. Токен не передаётся сайту, initData не логируется.
-- `MINIAPP_URL=https://sfl.goblincodex.fun/miniapp` после выпуска сайта включает кнопку личного кабинета и меню бота; пустое значение сохраняет обычное меню. `MINIAPP_API_ENABLED=false` отключает внутренний HTTP API.
+- `MINIAPP_URL=https://sfl.goblincodex.fun/miniapp` после выпуска сайта включает кнопку личного кабинета и меню бота; в пилоте пустое значение использует dev URL, при публичном выпуске URL задаётся явно. `MINIAPP_API_ENABLED=false` отключает внутренний HTTP API.
 - Настройки уведомлений общие для Mini App и команды /farm_notify. Версия записи защищает от перезаписи параллельного изменения.
 
 ## Стек
