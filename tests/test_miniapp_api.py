@@ -110,3 +110,9 @@ async def test_unbound_and_disabled_cannot_write(monkeypatch):
         r=await client.post("/miniapp/account",json={"initData":signed(),"settings":settings()})
         assert r.status==503
         save.assert_not_awaited()
+
+def test_validate_fast_mode_backward_compatible():
+    assert api.validate_preferences(settings(fastMode=True))["fastMode"] is True
+    assert api.validate_preferences(settings(fastMode=False))["fastMode"] is False
+    assert api.validate_preferences(settings(fastMode=1)) is None
+    assert api.validate_preferences(settings())==settings()

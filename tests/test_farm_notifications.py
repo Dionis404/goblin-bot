@@ -10,6 +10,7 @@ from shared import farm_notifications as prefs
 @pytest.fixture(autouse=True)
 def public_mode_for_existing_tests(monkeypatch):
     monkeypatch.setattr(job.config,"FARM_FEATURE_PUBLIC",True)
+    job.PROJECT_CACHE.clear()
 
 
 NOW = datetime(2026,12,28,12,0,tzinfo=timezone.utc)
@@ -90,9 +91,9 @@ def test_nightly_wrapper_not_live():
 
 def test_menu_and_safe_message():
     text,keyboard=ui.settings_view(record())
-    assert "20" in text
+    assert "29" in text
     assert sum((button.callback_data or "").startswith("farm_notify:cat:")
-               for row in keyboard.inline_keyboard for button in row)==20
+               for row in keyboard.inline_keyboard for button in row)==29
     events,_=job.get_events([timer(label="<Wheat>")],{"crops"},NOW)
     new,_=job.new_events(events,{})
     text=job.notification_text(62559,new,NOW,300)
@@ -226,3 +227,116 @@ async def test_worker_must_use_post_quiet_snapshot(monkeypatch):
     assert await job.handle_row(conn,bot,old,NOW,1)==1
     assert any("INSERT INTO farm_refresh_queue" in call.args[0] for call in conn.execute.await_args_list)
     bot.send_message.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_fast_timer_notifies_at_due_from_same_snapshot(monkeypatch):
+    conn=MagicMock(fetchval=AsyncMock(return_value=1),execute=AsyncMock())
+    bot=MagicMock(send_message=AsyncMock())
+    due=NOW+timedelta(seconds=45)
+    future=timer(at=int(due.timestamp()*1000),count=3)
+    monkeypatch.setattr(job,"project",AsyncMock(return_value=[future]))
+    row=record(fast_mode=True,categories=["crops"])
+    assert await job.handle_row(conn,bot,row,NOW,1)==0
+    bot.send_message.assert_not_awaited()
+    args=conn.fetchval.await_args.args
+    assert args[5]==due  # wakes at timer, not after five minutes
+    row=record(fast_mode=True,categories=["crops"],last_snapshot_at=NOW,notified=args[3])
+    await job.handle_row(conn,bot,row,due,1)
+    bot.send_message.assert_awaited_once()
+    assert "по таймеру" in bot.send_message.await_args.args[1]
+    state=conn.fetchval.await_args.args[3]
+    assert len(state)==1
+    # Fresh confirmation with same timer must not send a duplicate.
+    row=record(fast_mode=True,categories=["crops"],last_snapshot_at=NOW,notified=state,captured_at=due+timedelta(seconds=15))
+    await job.handle_row(conn,bot,row,due+timedelta(seconds=15),1)
+    assert bot.send_message.await_count==1
+
+@pytest.mark.asyncio
+async def test_fast_pilot_queue_two_minute_floor_and_budget(monkeypatch):
+    conn=MagicMock(fetchval=AsyncMock(return_value=0),execute=AsyncMock())
+    bot=MagicMock(send_message=AsyncMock())
+    monkeypatch.setattr(job,"project",AsyncMock(return_value=[timer(at=MS-1000)]))
+    old=NOW-timedelta(minutes=2)
+    row=record(fast_mode=True,categories=["crops"],captured_at=old,last_snapshot_at=old)
+    assert await job.handle_row(conn,bot,row,NOW,1)==1
+    assert any("INSERT INTO farm_refresh_queue" in c.args[0] for c in conn.execute.await_args_list)
+    conn.execute.reset_mock()
+    await job.handle_row(conn,bot,{**row,"last_requested_at":NOW-timedelta(seconds=45)},NOW,1)
+    assert not any("INSERT INTO farm_refresh_queue" in c.args[0] for c in conn.execute.await_args_list)
+    conn.execute.reset_mock()
+    await job.handle_row(conn,bot,row,NOW,0)
+    assert not any("INSERT INTO farm_refresh_queue" in c.args[0] for c in conn.execute.await_args_list)
+
+@pytest.mark.asyncio
+async def test_fast_never_predicts_from_stale_or_before_quiet(monkeypatch):
+    conn=MagicMock(fetchval=AsyncMock(return_value=0),execute=AsyncMock())
+    bot=MagicMock(send_message=AsyncMock())
+    monkeypatch.setattr(job,"project",AsyncMock(side_effect=AssertionError("stale/pre-quiet data")))
+    await job.handle_row(conn,bot,record(fast_mode=True,captured_at=NOW-timedelta(minutes=6)),NOW,1)
+    await job.handle_row(conn,bot,record(fast_mode=True,captured_at=NOW-timedelta(minutes=1),quiet_start=8*60,quiet_end=17*60),NOW,1)
+    bot.send_message.assert_not_awaited()
+
+def test_fast_never_forecasts_daily_or_deliveries():
+    future=timer(group="production",name="Bud Box",facility="Bud Box",at=MS+1000,action="Открыть сундук")
+    events,_=job.get_events([future],{"other"},NOW,NOW+timedelta(seconds=20))
+    assert not events
+
+@pytest.mark.asyncio
+async def test_sleeping_farm_does_not_use_fast_refresh(monkeypatch):
+    conn=MagicMock(fetchval=AsyncMock(return_value=1),execute=AsyncMock())
+    bot=MagicMock(send_message=AsyncMock())
+    monkeypatch.setattr(job,"project",AsyncMock(return_value=[timer(at=MS+3600000)]))
+    old=NOW-timedelta(minutes=2)
+    assert await job.handle_row(conn,bot,record(fast_mode=True,captured_at=old,last_snapshot_at=old,categories=["crops"]),NOW,1)==0
+    assert not any("INSERT INTO farm_refresh_queue" in c.args[0] for c in conn.execute.await_args_list)
+
+def test_batch_provenance_never_confuses_nightly_dump():
+    batch={"id":62559,"farm":{},"_collector":{"source":"community_batch","observedAt":NOW.isoformat()}}
+    assert job.live_snapshot(batch,NOW)
+    assert not job.live_snapshot(batch,NOW+timedelta(seconds=31))
+    assert not job.live_snapshot(batch,None)
+    assert not job.live_snapshot({**batch,"_collector":{"source":"nightly","observedAt":NOW.isoformat()}},NOW)
+    assert not job.live_snapshot({"id":62559,"farm":{}},NOW)
+
+
+def test_routine_dedup_never_repeats_after_pet_sleep_or_count_change():
+    until=MS+3600000
+    row={"category":"pet_fetch","key":"pet:a","label":"Barkley","action":"Добыча","count":1,"at":MS-1000,"validUntil":until}
+    rows=job.routine_rows([row],NOW)
+    events,_=job.get_events(rows,{"pet_fetch"},NOW)
+    first,state=job.new_events(events,{})
+    assert len(first)==1
+    assert "Добыча" in job.notification_text(62559,first,NOW,300)
+    # Disappears temporarily because it went to sleep; daily once-key retained.
+    _,empty=job.new_events({},state)
+    job.preserve_routine_state(empty,state,{"pet_fetch"},NOW+timedelta(minutes=1))
+    events2,_=job.get_events(job.routine_rows([{**row,"count":3}],NOW),{"pet_fetch"},NOW)
+    assert job.new_events(events2,empty)[0]==[]
+    assert job.preserve_routine_state({},state,{"pet_fetch"},NOW+timedelta(hours=1))=={}
+    assert job.get_events(rows,{"pet_fetch"},NOW,None,NOW+timedelta(hours=1))[0]=={}
+
+@pytest.mark.asyncio
+async def test_cached_projection_reused_without_mutating_cache(monkeypatch):
+    calculation=AsyncMock(return_value=[timer()])
+    monkeypatch.setattr(job,"project",calculation)
+    row=record()
+    a=await job.project_cached(62559,row["data"],NOW)
+    a.append(timer(name="Stone"))
+    b=await job.project_cached(62559,row["data"],NOW)
+    assert len(b)==1 and calculation.await_count==1
+    await job.project_cached(62559,row["data"],NOW+timedelta(seconds=30))
+    assert calculation.await_count==2
+
+@pytest.mark.asyncio
+async def test_real_bundled_routine_engine():
+    snapshot={"id":62559,"farm":{"bumpkin":{"experience":1000,"skills":{}},
+        "inventory":{},"dailyRewards":{"chest":{"collectedAt":MS-86400000}},
+        "shipments":{"restockedAt":MS-86400000},"stock":{"Sunflower Seed":0},
+        "fishing":{"dailyAttempts":{NOW.date().isoformat():3}},
+        "island":{"type":"volcano"},"desert":{"digging":{"grid":[],"extraDigs":0}}}}
+    rows=await job.project_routine(snapshot,NOW)
+    assert {r["routineCategory"] for r in rows}>={"daily","restock","fishing","digging"}
+    events,_=job.get_events(rows,{"daily","restock","fishing","digging"},NOW)
+    new,state=job.new_events(events,{})
+    assert len(new)==4 and all(k.startswith('["routine",') for k in state)
+    assert job.new_events(events,state)[0]==[]

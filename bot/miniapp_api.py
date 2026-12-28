@@ -50,11 +50,12 @@ def verified_user(init_data, token, now=None):
 def validate_preferences(value):
     """Only these explicit fields can be changed; IDs are never accepted."""
     keys = {"enabled", "categories", "utcOffset", "quietStart", "quietEnd", "revision"}
-    if not isinstance(value, dict) or set(value) != keys:
+    if not isinstance(value, dict) or set(value) not in (keys,keys|{"fastMode"}):
         return None
     cats = value["categories"]
     start, end, offset, revision = (value[x] for x in ("quietStart","quietEnd","utcOffset","revision"))
-    if (type(value["enabled"]) is not bool or not isinstance(cats, list)
+    if ("fastMode" in value and type(value["fastMode"]) is not bool
+        or type(value["enabled"]) is not bool or not isinstance(cats, list)
         or len(cats)>len(prefs.CATEGORIES) or any(type(c) is not str or c not in prefs.CATEGORIES for c in cats)
         or len(cats)!=len(set(cats)) or type(offset) is not int or not -720<=offset<=840
         or type(revision) is not int or not 0<=revision<2**53):
@@ -68,7 +69,7 @@ def validate_preferences(value):
 def settings_json(row):
     return {"enabled":row["enabled"],"categories":list(row["categories"]),
             "utcOffset":row["utc_offset"],"quietStart":row["quiet_start"],
-            "quietEnd":row["quiet_end"],"revision":row["revision"]}
+            "quietEnd":row["quiet_end"],"revision":row["revision"],"fastMode":bool(row.get("fast_mode",True))}
 
 
 def reply(data, status=200):
@@ -135,7 +136,7 @@ async def health(request):
     return reply({"status":"ready","pilot":not config.FARM_FEATURE_PUBLIC,
                   "menuReady":request.app[PILOT_MENU_READY],
                   "notificationsAvailable":config.FARM_NOTIFICATIONS_ENABLED,
-                  "profitableDeliveriesOnly":True})
+                  "profitableDeliveriesOnly":True,"fastTimers":True,"notificationCategories":len(prefs.CATEGORIES)})
 
 
 def create_app(pilot_menu_ready=False):

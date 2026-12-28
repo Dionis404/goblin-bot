@@ -1,7 +1,8 @@
 """Read-only, bounded readiness notifications using the shared collector cache.
 
 Projection is bundled from GoblinCodex. Never call SFL directly from this job.
-A notification requires a snapshot captured after the timer became ready.
+Timed forecasts may be sent from a recent live snapshot in fast pilot mode.
+Non-timed events and strict mode require a confirmed fresh snapshot.
 """
 import asyncio
 import html
@@ -10,7 +11,7 @@ import json
 import logging
 import math
 import time
-from collections import defaultdict
+from collections import defaultdict, OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -21,20 +22,28 @@ from shared import config, db, farm_notifications as prefs
 
 log = logging.getLogger(__name__)
 ENGINE = Path(__file__).resolve().parent.parent / "readiness" / "engine.mjs"
-POLL_SEC = 30
+ROUTINE_ENGINE = ENGINE.with_name("routine.mjs")
+POLL_SEC = 15
 FRESH = timedelta(minutes=5)
-DISCOVER = timedelta(minutes=10)
+DISCOVER = timedelta(minutes=5)
+FAST_REFRESH = timedelta(minutes=2)
 RETRY_REQUEST = timedelta(minutes=5)
+FORECAST_CATEGORIES = frozenset({"crops","fruit","greenhouse","mining","salt","honey","animals","pets","flowers","cooking","compost","machine","craft","ferment","traps","cave","obsidian","power"})
 MAX_REQUESTS_PER_PASS = 1
 MAX_QUEUE = 5
 MAX_SUBSCRIBERS = 20
 LOCK = 0x60B12
+PROJECT_CACHE_MAX = 256
+PROJECT_CACHE = OrderedDict()
+CATEGORY_TOPIC={"crops":"crops","fruit":"fruits","greenhouse":"greenhouse","mining":"mining","salt":"salt","flowers":"flowers","animals":"animals","pets":"pet-calculator","pet_food":"pet-calculator","pet_fetch":"pet-calculator","honey":"honey","cooking":"food","compost":"compost","machine":"cropmachine","ferment":"fermentation","traps":"crustaceans","cave":"cave","merchant":"cave","obsidian":"obsidian","power":"skills","deliveries":"operations","daily":"chests","restock":"operations","chores":"operations","bounties":"operations","fishing":"bait","digging":"digging"}
 
 
 def classify(row):
     group, name, facility, action = (row.get(k) for k in ("group","name","facility","action"))
     if action in ("Остров закроется","Остров откроется") or (group=="deliveries" and name=="Telegram"):
         return None  # not a verified collectible/reward
+    if group == "routine":
+        return row.get("routineCategory") if row.get("routineCategory") in prefs.ROUTINE_CATEGORIES else None
     if group == "deliveries":
         return "deliveries" if facility == "Profitable Delivery" and finite(row.get("profit")) and row["profit"] > 0 else None
     if group == "mining":
@@ -56,22 +65,32 @@ def classify(row):
     return "other"
 
 
-def live_snapshot(data):
-    # The collector's nightly dump writes only {id, farm} and stamps ingestion
-    # time, not the live fetch time. Reject that wrapper for alerts.
-    return isinstance(data,dict) and isinstance(data.get('farm'),dict) and any(k in data for k in ('updatedAt','nft_id'))
+def live_snapshot(data,captured=None):
+    # Nightly dump writes {id,farm}, stamping ingestion, not live observation.
+    if not isinstance(data,dict) or not isinstance(data.get("farm"),dict):return False
+    marker=data.get("_collector")
+    if marker is not None:
+        # Future batched collector explicitly attests to the observation time,
+        # without inventing game's updatedAt. Fail closed on ambiguous markers.
+        if not isinstance(marker,dict) or marker.get("source")!="community_batch" or captured is None:return False
+        try:
+            observed=datetime.fromisoformat(marker["observedAt"].replace("Z","+00:00"))
+            return observed.tzinfo is not None and abs((observed-captured).total_seconds())<=30
+        except (ValueError,TypeError,KeyError,AttributeError):return False
+    return any(k in data for k in ("updatedAt","nft_id"))
 
 
 def finite(value):
     return isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value)
 
 
-def get_events(timers, categories, captured):
+def get_events(timers, categories, captured, forecast_at=None, wall_at=None):
     """Stable due-time buckets preserve completed cycles across snapshots.
     Immediate state actions (at=0) are keyed by visible action/target and count.
     Quantity is never inferred from number of objects.
     """
-    now_ms = int(captured.timestamp()*1000)
+    captured_ms = int(captured.timestamp()*1000)
+    forecast_ms = int(forecast_at.timestamp()*1000) if forecast_at else captured_ms
     events = {}
     next_at = None
     for row in timers:
@@ -81,13 +100,20 @@ def get_events(timers, categories, captured):
         at,count = row.get("at"), row.get("count")
         if category not in categories or not finite(at) or at < 0 or not finite(count) or count <= 0 or count > 10000:
             continue
-        if at > now_ms:
+        routine=category in prefs.ROUTINE_CATEGORIES
+        if routine:
+            expiry=row.get("validUntil")
+            if not finite(expiry) or expiry<=int((wall_at or forecast_at or captured).timestamp()*1000) or not row.get("routineKey"):continue
+        boundary=forecast_ms if category in FORECAST_CATEGORIES else captured_ms
+        if at > boundary:
             next_at = at if next_at is None else min(next_at,at)
             continue
+        predicted=at>captured_ms
+        if predicted and category not in FORECAST_CATEGORIES:continue
         fields = [category, *(str(row.get(k) or "")[:120] for k in ("name","label","action","facility")),int(at)]
         if at==0 and row.get("action") in ("Открыть сундук","Дневная награда"):
             fields.append(captured.date().isoformat())
-        key = json.dumps(fields,ensure_ascii=False,separators=(",",":"))
+        key=json.dumps(["routine",category,row["routineKey"],int(expiry)] if routine else fields,ensure_ascii=False,separators=(",",":"))
         quantity = row.get("quantity")
         if not finite(quantity) or quantity<0:
             quantity=None
@@ -96,11 +122,12 @@ def get_events(timers, categories, captured):
             previous["count"] += int(count)
             previous["quantity"] = previous["quantity"]+quantity if previous["quantity"] is not None and quantity is not None and previous["quantityType"]==row.get("quantityType") else None
             previous["approx"] = previous["approx"] or bool(row.get("approx"))
+            previous["predicted"] = previous["predicted"] or predicted
             if category=="deliveries": previous["profit"]+=row["profit"]
         else:
             events[key] = {"category":category,"label":fields[2] or fields[1],"action":fields[3],
                            "count":int(count),"quantity":quantity,"quantityType":row.get("quantityType"),
-                           "approx":bool(row.get("approx")),"profit":row.get("profit") if category=="deliveries" else None,"requirements":row.get("requirements") if category=="deliveries" else None}
+                           "approx":bool(row.get("approx")),"predicted":predicted,"profit":row.get("profit") if category=="deliveries" else None,"requirements":row.get("requirements") if category=="deliveries" else None,"detail":row.get("detail") if routine else None}
     return events,next_at
 
 
@@ -114,11 +141,11 @@ def new_events(events, notified):
         old=notified.get(key,0)
         if not finite(old) or old<0:
             old=0
-        delta=row["count"]-int(old)
+        delta=(row["count"] if old==0 else 0) if key.startswith('["routine",') else row["count"]-int(old)
         if delta>0:
             # Partial group: total quantity cannot be apportioned reliably.
             deltas.append({**row,"count":delta,"quantity":row["quantity"] if old==0 else None})
-    return deltas,{key:row["count"] for key,row in events.items()}
+    return deltas,{key:1 if key.startswith('["routine",') else row["count"] for key,row in events.items()}
 
 
 def _num(value):
@@ -132,17 +159,21 @@ def notification_text(farm_id, rows, captured, offset):
         grouped[row["category"]].append(row)
     tz=timezone(timedelta(minutes=offset))
     stamp=captured.astimezone(tz).strftime("%d.%m %H:%M")
-    head=f"🌻 <b>На ферме есть готовые дела</b>\nФерма #{farm_id} · Данные {stamp} (UTC{prefs.format_offset(offset)})\n"
+    headline="По таймерам пора собирать" if all(r.get("predicted") for r in rows) else "На ферме есть готовые дела"
+    head=f"🌻 <b>{headline}</b>\nФерма #{farm_id} · Данные {stamp} (UTC{prefs.format_offset(offset)})\n"
     body=[]
     any_approx=False
+    site = 'https://sfl.goblincodex.fun' if config.FARM_FEATURE_PUBLIC else 'https://dev.goblincodex.fun'
     for category,title in prefs.CATEGORIES.items():
         values=grouped.get(category)
         if not values: continue
-        body.append("\n<b>"+title+"</b>")
+        topic=CATEGORY_TOPIC.get(category)
+        heading=f'<a href="{site}/codex?tab=mechanics&amp;ref={topic}&amp;farm={farm_id}">{html.escape(title)}</a>' if topic else html.escape(title)
+        body.append("\n<b>"+heading+"</b>")
         # Identical labels/actions from several times can be summarized together.
         combined={}
         for item in values:
-            key=(item["label"],item["action"],item["quantityType"],item["approx"],item.get("requirements"))
+            key=(item["label"],item["action"],item["quantityType"],item["approx"],item.get("requirements"),bool(item.get("predicted")),item.get("detail"))
             prev=combined.get(key)
             if prev:
                 prev["count"]+=item["count"]
@@ -158,6 +189,12 @@ def notification_text(farm_id, rows, captured, offset):
                 if details:line+=f" · {details}"
                 body.append(line)
                 continue
+            if category in prefs.ROUTINE_CATEGORIES:
+                detail=html.escape((item.get("detail") or "")[:220])
+                line=f"• {label} · {html.escape(item['action'][:100])}"
+                if detail:line+=f" · {detail}"
+                body.append(line)
+                continue
             action=html.escape(item["action"][:100])
             count=item['count']
             unit='объектов' if 11<=count%100<=14 else 'объект' if count%10==1 else 'объекта' if 2<=count%10<=4 else 'объектов'
@@ -169,10 +206,12 @@ def notification_text(farm_id, rows, captured, offset):
                 qualifier={"expected":"≈ ","base":"база ","charges":"","tiles":"","exact":""}[item["quantityType"]]
                 unit={"charges":"зарядов","tiles":"клеток"}.get(item["quantityType"],"шт.")
                 line+=f" · {qualifier}{_num(q)} {unit}"
+            if item.get("predicted"):line+=" · по таймеру"
             if item["approx"]: any_approx=True
             body.append(line)
-    site = 'https://sfl.goblincodex.fun' if config.FARM_FEATURE_PUBLIC else 'https://dev.goblincodex.fun'
     tail=("\n\nВремя некоторых механик расчётное." if any_approx else "")+f'\n<a href="{site}/codex/farms?id={farm_id}">Открыть ферму на сайте</a>'
+    if any(r.get("predicted") for r in rows):
+        tail="\n\nПо таймеру — готовность рассчитана по последнему снимку, свежим сбором не подтверждена."+tail
     if grouped.get("deliveries"):
         tail=f'\nОценка доставок: медиана цен за 7 дней, монеты в эквиваленте FLOWER.\n<a href="{site}/codex?tab=mechanics&amp;ref=operations&amp;farm={farm_id}">Посмотреть заказы</a>'+tail
     # Telegram counts length after HTML processing; conservative raw size limit.
@@ -220,7 +259,7 @@ async def fetch_profitable_deliveries(farm_id,captured):
     host="astro-dev" if config.PILOT_RELEASE else "astro"
     url=f"http://{host}:4321/api/farm-profile.json"
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=18),trust_env=False) as session:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8),trust_env=False) as session:
             async with session.get(url,params={"id":str(farm_id),"view":"profitable-deliveries"},allow_redirects=False) as response:
                 if response.status!=200:return None
                 raw=bytearray()
@@ -240,11 +279,11 @@ def last_quiet_end(now,offset,start,end):
     return stop.astimezone(timezone.utc)
 
 
-async def project(snapshot,captured):
+async def run_projection(snapshot,captured,engine,field):
     # The engine is a pure local JS program. No shell, no internet, no credentials.
     data=json.dumps({"snapshot":snapshot,"now":int(captured.timestamp()*1000)},ensure_ascii=False).encode()+b"\n"
     if len(data)>16*1024*1024: raise ValueError("snapshot too large")
-    proc=await asyncio.create_subprocess_exec("node",str(ENGINE),stdin=asyncio.subprocess.PIPE,
+    proc=await asyncio.create_subprocess_exec("node",str(engine),stdin=asyncio.subprocess.PIPE,
                                                stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
     try:
         out,_=await asyncio.wait_for(proc.communicate(data),timeout=15)
@@ -256,9 +295,59 @@ async def project(snapshot,captured):
     if proc.returncode or len(out)>2*1024*1024:
         raise ValueError("readiness engine failed")
     result=json.loads(out)
-    if not isinstance(result.get("timers"),list):
+    if not isinstance(result.get(field),list):
         raise ValueError("invalid readiness result")
-    return result["timers"]
+    return result[field]
+
+
+
+async def project(snapshot,captured):
+    return await run_projection(snapshot,captured,ENGINE,"timers")
+
+
+async def project_cached(farm_id,snapshot,captured):
+    # A forecast revisits one snapshot without starting Node on each tick.
+    # Bounded by number of active farms, never reused for a different capture.
+    key=(farm_id,captured)
+    hit=PROJECT_CACHE.get(key)
+    if hit is None:
+        hit=await project(snapshot,captured)
+        PROJECT_CACHE[key]=hit
+        while len(PROJECT_CACHE)>PROJECT_CACHE_MAX:PROJECT_CACHE.popitem(last=False)
+    PROJECT_CACHE.move_to_end(key)
+    return list(hit)
+
+
+def routine_rows(rows,captured):
+    result=[]
+    captured_ms=int(captured.timestamp()*1000)
+    for r in rows[:200]:
+        if not isinstance(r,dict):continue
+        cat,key,label,action,detail=(r.get(k) for k in ("category","key","label","action","detail"))
+        at,until,count=(r.get(k) for k in ("at","validUntil","count"))
+        if cat not in prefs.ROUTINE_CATEGORIES or not all(isinstance(v,str) and v for v in (key,label,action)) or not all(finite(v) for v in (at,until,count)):
+            continue
+        if not 0<=at<=captured_ms<until<=captured_ms+8*86400000 or not 1<=count<=10000:continue
+        digest=hashlib.sha256(key.encode()).hexdigest()[:32]
+        result.append({"group":"routine","routineCategory":cat,"routineKey":digest,"validUntil":int(until),"name":digest,"label":label[:100],"action":action[:100],"detail":detail[:220] if isinstance(detail,str) else None,"at":at,"count":int(count),"approx":False})
+    return result
+
+
+async def project_routine(snapshot,captured):
+    return routine_rows(await run_projection(snapshot,captured,ROUTINE_ENGINE,"routine"),captured)
+
+
+def preserve_routine_state(state,old,categories,now):
+    now_ms=int(now.timestamp()*1000)
+    for key,value in old.items():
+        if not key.startswith('["routine",'):continue
+        try:
+            prefix,cat,digest,until=json.loads(key)
+            if prefix=="routine" and cat in categories and finite(until) and now_ms<until and finite(value) and value>0:
+                state.setdefault(key,1)
+        except (ValueError,TypeError):
+            continue
+    return state
 
 
 async def _delay(conn,row,at,requested=None):
@@ -289,46 +378,70 @@ async def handle_row(conn,bot,row,now,request_budget):
         await _delay(conn,row,quiet or now+DISCOVER)
         return 0
     captured=row["captured_at"]
+    fast=bool(config.PILOT_RELEASE and row.get("fast_mode",False))
     quiet_end=last_quiet_end(now,row["utc_offset"],row["quiet_start"],row["quiet_end"])
     before_quiet_end=bool(captured and quiet_end and captured<quiet_end)
-    # Reuse an existing fresh snapshot exactly once. If stale, queue through
-    # the collector; never issue a live SFL request or exceed global queue budget.
-    if not captured or before_quiet_end or not live_snapshot(row["data"]) or captured>now+timedelta(seconds=30) or now-captured>FRESH or (row["last_snapshot_at"] and captured<=row["last_snapshot_at"]):
-        last=row["last_requested_at"]
-        if captured and not before_quiet_end and live_snapshot(row["data"]) and captured<=now+timedelta(seconds=30) and now-captured<FRESH:
-            await _delay(conn,row,max(now+timedelta(seconds=POLL_SEC),captured+FRESH))
-            return 0
-        if request_budget>0 and (last is None or now-last>=RETRY_REQUEST):
-            # Shared collector queue, limited even if many new subscribers.
-            count=await conn.fetchval("SELECT count(*) FROM farm_refresh_queue")
-            if count<MAX_QUEUE:
-                await conn.execute("INSERT INTO farm_refresh_queue(farm_id) VALUES($1) ON CONFLICT(farm_id) DO NOTHING",row["farm_id"])
-                await _delay(conn,row,now+timedelta(seconds=45),now)
-                return 1
-        await _delay(conn,row,now+timedelta(seconds=60))
-        return 0
-    timers=await project(row["data"],captured)
-    delivery_unknown=False
-    if "deliveries" in row["categories"]:
+    last=row["last_requested_at"]
+    valid=bool(captured and live_snapshot(row["data"],captured) and captured<=now+timedelta(seconds=30) and not before_quiet_end)
+    fresh=valid and now-captured<=FRESH
+    is_new=fresh and (row["last_snapshot_at"] is None or captured>row["last_snapshot_at"])
+    selected=set(row["categories"])
+    timers=await project_cached(row["farm_id"],row["data"],captured) if fresh and (fast or is_new) else None
+    # Active-window refresh is adaptive: the fast pilot's two-minute floor is
+    # only used if a selected timer is ready or approaches within two minutes.
+    # Otherwise fall back to normal five-minute discovery. No constant
+    # two-minute polling of sleeping/no-op farms.
+    soon_ms=int((now+FAST_REFRESH).timestamp()*1000)
+    active=bool(timers and any(isinstance(t,dict) and classify(t) in selected & FORECAST_CATEGORIES and finite(t.get("at")) and 0<=t["at"]<=soon_ms for t in timers))
+    interval=FAST_REFRESH if fast and (active or not fresh) else RETRY_REQUEST
+    should_request=not valid or now-captured>=interval
+    requested=0
+    # The pilot uses the SAME shared collector queue and global SFL limiter.
+    # A two-minute floor per opted-in farm and queue pressure check prevent
+    # starvation. No direct game/API polling and no public cooldown change.
+    if should_request and request_budget>0 and (last is None or now-last>=interval):
+        count=await conn.fetchval("SELECT count(*) FROM farm_refresh_queue")
+        if count<MAX_QUEUE:
+            await conn.execute("INSERT INTO farm_refresh_queue(farm_id) VALUES($1) ON CONFLICT(farm_id) DO NOTHING",row["farm_id"])
+            await _delay(conn,row,now+timedelta(seconds=POLL_SEC*2),now)
+            requested=1
+    if not fresh or (not fast and not is_new):
+        if not requested:
+            wait=now+timedelta(seconds=POLL_SEC*2) if should_request else max(now+timedelta(seconds=POLL_SEC),captured+interval)
+            await _delay(conn,row,wait)
+        return requested
+    # Reevaluate the last authoritative future timers exactly when they mature;
+    # all such alerts are explicitly labelled as forecasts. Never extrapolate
+    # after a 5-minute-old snapshot or invent another harvest after collection.
+    delivery_unknown="deliveries" in row["categories"]
+    if delivery_unknown and is_new:
         delivery_rows=await fetch_profitable_deliveries(row["farm_id"],captured)
-        if delivery_rows is None:delivery_unknown=True
-        else:timers+=delivery_rows
-    events,nearest=get_events(timers,set(row["categories"]),captured)
+        if delivery_rows is not None:
+            delivery_unknown=False
+            timers+=delivery_rows
+    if is_new and selected & prefs.ROUTINE_CATEGORIES:
+        try:timers+=await project_routine(row["data"],captured)
+        except Exception:log.warning("Optional routine projection unavailable",exc_info=False)
+    events,nearest=get_events(timers,selected,captured,now if fast else None,now)
     new,state=new_events(events,row["notified"] or {})
+    preserve_routine_state(state,row["notified"] or {},selected,now)
     if delivery_unknown:
         # A temporary pricing failure is not proof that previously announced
         # deliveries disappeared. Preserve their deduplication state.
         state.update({key:value for key,value in (row["notified"] or {}).items() if key.startswith('["deliveries",')})
-    next_check=now+(FRESH if delivery_unknown else DISCOVER)
-    if nearest is not None:
+    earliest=max(now+timedelta(seconds=POLL_SEC),captured+interval)
+    next_check=now+timedelta(seconds=POLL_SEC*2) if should_request else earliest
+    if nearest is not None and fast:
         due=datetime.fromtimestamp(nearest/1000,timezone.utc)
-        next_check=min(next_check,max(now+timedelta(seconds=POLL_SEC),captured+FRESH,due))
+        next_check=min(next_check,max(now+timedelta(seconds=POLL_SEC),due))
+    # Do not let a forecast age out unnoticed. Request again after the interval.
+    next_check=min(next_check,now+DISCOVER)
     stop=prefs.quiet_until(now+timedelta(seconds=time.monotonic()-start_mono),row["utc_offset"],row["quiet_start"],row["quiet_end"])
     if stop:
         await _delay(conn,row,stop)
-        return 0
+        return requested
     if not await _reserve(conn,row,state,captured,next_check):
-        return 0
+        return requested
     if new:
         try:
             from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
@@ -351,11 +464,29 @@ async def handle_row(conn,bot,row,now,request_budget):
         except TelegramForbiddenError:
             await conn.execute("UPDATE goblin_farm_notifications SET enabled=false,revision=revision+1 WHERE telegram_id=$1 AND revision=$2",row["telegram_id"],row["revision"])
         except TelegramBadRequest:
-            log.warning("Farm readiness message rejected for a subscriber")
+            log.warning("Farm readiness HTML message rejected; trying compact plain-text summary")
+            try:
+                # A definite server rejection is safe to retry once; no retry
+                # on uncertain timeouts. Avoid untrusted markup or long payload.
+                counts=defaultdict(int)
+                for item in new:counts[item["category"]]+=item["count"]
+                plain="На ферме есть готовые дела:\n"+"\n".join(f"{prefs.CATEGORIES[k]}: {v}" for k,v in counts.items())
+                if any(r.get("predicted") for r in new):plain+="\nЧасть готовности рассчитана по таймерам последнего снимка."
+                await bot.send_message(row["telegram_id"],plain,parse_mode=None,
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),disable_web_page_preview=True)
+            except TelegramRetryAfter as exc:
+                await conn.execute("""
+                    UPDATE goblin_farm_notifications SET notified=$3,last_snapshot_at=$4,next_check_at=$5
+                    WHERE telegram_id=$1 AND revision=$2
+                """,row["telegram_id"],row["revision"],row["notified"],row["last_snapshot_at"],now+timedelta(seconds=max(POLL_SEC,exc.retry_after)))
+            except TelegramForbiddenError:
+                await conn.execute("UPDATE goblin_farm_notifications SET enabled=false,revision=revision+1 WHERE telegram_id=$1 AND revision=$2",row["telegram_id"],row["revision"])
+            except Exception:
+                log.warning("Farm readiness fallback delivery unsuccessful",exc_info=False)
         except Exception:
             # Network outcome unknown, don't retry same notification blindly.
             log.warning("Farm readiness delivery uncertain; state reserved",exc_info=True)
-    return 0
+    return requested
 
 
 async def run_once(bot):

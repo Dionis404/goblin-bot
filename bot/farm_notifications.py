@@ -23,12 +23,13 @@ def settings_view(row):
     text = (
         "🌻 <b>Уведомления фермы</b>\n\n"
         f"Уведомления: <b>{'включена' if enabled else 'выключена'}</b>\n"
+        f"Режим: {'По таймеру + проверка' if row.get('fast_mode',True) else 'Только подтверждённое'}\n"
         f"Механики: {len(categories)} из {len(prefs.CATEGORIES)}\n"
         f"Тихие часы: {quiet}\n"
         f"Часовой пояс: UTC{prefs.format_offset(row['utc_offset'])}\n\n"
         "Бот проверяет данные фермы и объединяет готовые ресурсы и доступные действия "
         "в одно сообщение. Не присылает одно и то же при каждой проверке. "
-        "Проверка обычно раз в 5–10 минут, может задержаться при нагрузке. "
+        "В быстром режиме бот рассчитывает готовность по таймеру и при активных таймерах запрашивает новый снимок до одного раза за 2 минуты. Расчётные уведомления помечены. В режиме подтверждения проверка от 5 минут, при нагрузке дольше. "
         "Если успеть собрать между снимками, уведомления может не быть.\n\n"
         "Доставки: только доступные заказы с положительной денежной оценкой по медиане цен за 7 дней.\n\nВыбери механики ниже. Тихие часы: <code>/farm_quiet 00:00 08:00 +05:00</code>."
     )
@@ -39,6 +40,7 @@ def settings_view(row):
     rows = [[button("🔕 Выключить" if enabled else "🔔 Включить", "off" if enabled else "on")]]
     if config.MINIAPP_URL and config.MINIAPP_API_ENABLED:
         rows.insert(0,[InlineKeyboardButton(text="🌻 Настройки в личном кабинете",web_app=WebAppInfo(url=config.MINIAPP_URL+("&" if "?" in config.MINIAPP_URL else "?")+"tab=notify"))])
+    rows.append([button("⚡ По таймеру" if not row.get("fast_mode",True) else "✓ По таймеру", "fast" if not row.get("fast_mode",True) else "strict")])
     rows.extend([choices[i:i+2] for i in range(0,len(choices),2)])
     rows.append([button("Выбрать всё","all"),button("Снять всё","none")])
     rows.append([button("🌙 00:00–08:00", "quiet"),button("Без тихих часов", "loud")])
@@ -116,6 +118,8 @@ async def callback_settings(callback: CallbackQuery):
     action=callback.data.removeprefix("farm_notify:")
     if action in ("on","off"):
         row=await prefs.set_enabled(uid, action=="on")
+    elif action in ("fast","strict"):
+        row=await prefs.set_fast_mode(uid,action=="fast")
     elif action.startswith("cat:") and action[4:] in prefs.CATEGORIES:
         row=await prefs.toggle_category(uid,action[4:])
     elif action in ("all","none"):

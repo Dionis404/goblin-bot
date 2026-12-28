@@ -93,3 +93,12 @@ pytest
 ## Деплой
 
 GHCR + GitHub Actions ([.github/workflows/deploy.yml](.github/workflows/deploy.yml)) → стек в Portainer на сети `shared-net`. Подробности — в комментариях к `docker-compose.yml`.
+
+
+### Быстрые уведомления и масштабирование (закрытый пилот)
+
+* Fast mode: known timers are evaluated locally every 15 seconds, with a bounded 256-farm projection cache. A prediction from a recent live snapshot is labelled explicitly, never duplicated on subsequent confirmation. A snapshot older than five minutes cannot generate predictions.
+* Active pilot farms may request a fresh shared-collector snapshot once per two minutes, otherwise once per five minutes. Checks remain behind the collector's global limiter; queue pressure limits new requests. This is intentionally locked to farm 62559 and is not a public-scale poll policy. Strict mode sends only confirmed events.
+* All nine additional routine categories are opt-in. Daily work uses UTC-day/visit deduplication, and profitable deliveries always require exact snapshot matching and historical prices.
+* Routine engine generated from the same verified site tree via scripts/sync_routine.mjs. A future batched collector may explicitly mark `_collector.source=community_batch` and `observedAt` (matching the cache timestamp). Nightly snapshots never qualify for notifications.
+* Public rollout requires an adaptive shared scheduler, per-IP budget and bounded batching. Official Community API POST /community/getFarms supports up to 100 selected IDs but is deprecated; use small batches with partial-result handling and a safe single-fetch fallback, not a bypass of API limits.

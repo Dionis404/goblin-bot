@@ -10,9 +10,15 @@ CATEGORIES = {
     "craft": "🛠 Крафт", "ferment": "🫙 Ферментация", "traps": "🦀 Ловушки",
     "cave": "🍄 Пещера", "obsidian": "💎 Обсидиан", "power": "⚡ Способности",
     "deliveries": "📜 Выгодные доставки", "other": "🎁 Прочее",
+    "daily": "🎁 Ежедневный сундук", "restock": "📦 Бесплатная поставка",
+    "pet_food": "🐾 Кормление питомцев", "pet_fetch": "🐾 Добыча питомцев",
+    "merchant": "🍄 Торговец пещеры", "chores": "📜 Выполненные задания",
+    "bounties": "📜 Баунти", "fishing": "🎣 Рыбалка", "digging": "🏖 Раскопки",
+
 }
 # Optional background events and petting do not crowd the initial notification feed.
-DEFAULT_CATEGORIES = tuple(k for k in CATEGORIES if k not in {"pets", "deliveries", "other", "power"})
+ROUTINE_CATEGORIES = frozenset({"daily","restock","pet_food","pet_fetch","merchant","chores","bounties","fishing","digging"})
+DEFAULT_CATEGORIES = tuple(k for k in CATEGORIES if k not in {"pets", "deliveries", "other", "power"}|ROUTINE_CATEGORIES)
 
 
 def quiet_until(now: datetime, offset: int, start: int | None, end: int | None):
@@ -45,6 +51,15 @@ async def get_settings(telegram_id: int):
         ON CONFLICT (telegram_id) DO UPDATE SET telegram_id = EXCLUDED.telegram_id
         RETURNING *
     """, telegram_id, list(DEFAULT_CATEGORIES))
+
+
+async def set_fast_mode(telegram_id: int, fast: bool):
+    p = await db.get_pool()
+    return await p.fetchrow("""
+        UPDATE goblin_farm_notifications
+        SET fast_mode=$2,revision=revision+1,next_check_at=now(),last_snapshot_at=NULL
+        WHERE telegram_id=$1 RETURNING *
+    """, telegram_id, fast)
 
 
 async def set_enabled(telegram_id: int, enabled: bool):
@@ -95,9 +110,9 @@ async def save_preferences(telegram_id: int, value: dict):
     return await p.fetchrow("""
         UPDATE goblin_farm_notifications
         SET enabled=$2, categories=$3::text[], utc_offset=$4,
-            quiet_start=$5,quiet_end=$6,revision=revision+1,
+            quiet_start=$5,quiet_end=$6,fast_mode=COALESCE($8,fast_mode),revision=revision+1,
             next_check_at=now(),last_snapshot_at=NULL,
             notified=CASE WHEN enabled=$2 THEN notified ELSE '{}'::jsonb END
         WHERE telegram_id=$1 AND revision=$7 RETURNING *
     """, telegram_id,value["enabled"],value["categories"],value["utcOffset"],
-        value["quietStart"],value["quietEnd"],value["revision"])
+        value["quietStart"],value["quietEnd"],value["revision"],value.get("fastMode"))
