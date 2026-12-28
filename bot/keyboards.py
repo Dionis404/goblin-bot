@@ -56,7 +56,7 @@ def menu_keyboard(tickets_tracked: bool, farm_access: bool = False) -> InlineKey
     label = "🎟 Отключить отслеживание тикетов" if tickets_tracked else "🎟 Включить отслеживание тикетов"
     rows = []
     if farm_access and config.FARM_NOTIFICATIONS_ENABLED:
-        app_button = (InlineKeyboardButton(text="🌻 Личный кабинет", web_app=WebAppInfo(url=config.MINIAPP_URL))
+        app_button = (InlineKeyboardButton(text="🌻 Моя ферма", web_app=WebAppInfo(url=config.MINIAPP_URL))
                       if config.MINIAPP_URL and config.MINIAPP_API_ENABLED else
                       InlineKeyboardButton(text="🌻 Уведомления фермы", callback_data="farm_notify:menu"))
         rows.append([app_button])

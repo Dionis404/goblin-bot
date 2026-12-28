@@ -63,7 +63,7 @@ async def cmd_start(message: Message):
             f"Ты уже привязал ферму <b>#{existing['farm_id']}</b> "
             f"(<b>{esc(existing['game_username'], empty='без ника')}</b>).\n"
             f"Изменить привязанную ферму нельзя.\n\n"
-            + ("Уведомления фермы — /farm_notify.\n" if _farm_access(existing) else "")
+            + ("Открой «Моя ферма», чтобы посмотреть готовые ресурсы и настроить уведомления.\n" if _farm_access(existing) else "")
             + f"Отслеживание лидерборда тикетов — команда /tracking_lb.",
             reply_markup=menu_keyboard(existing["tickets_tracked"], _farm_access(existing)),
         )
@@ -192,7 +192,7 @@ async def confirm_farm(callback: CallbackQuery):
             f"✅ Готово! Ферма <b>#{farm_id}</b> "
             f"(<b>{esc(farm['username'], empty='без ника')}</b>) привязана к тебе.\n\n"
             f"Теперь ты в сообществе GoblinCodex 🎉\n\n"
-            + ("Уведомления фермы — /farm_notify.\n" if config.farm_feature_allowed(farm_id, callback.from_user.id) else "")
+            + ("Открой «Моя ферма», чтобы посмотреть готовые ресурсы и настроить уведомления.\n" if config.farm_feature_allowed(farm_id, callback.from_user.id) else "")
             + f"Отслеживание лидерборда тикетов — команда /tracking_lb.",
             reply_markup=menu_keyboard(tickets_tracked=False, farm_access=config.farm_feature_allowed(farm_id, callback.from_user.id)),
         )

@@ -9,7 +9,7 @@ CATEGORIES = {
     "cooking": "🍳 Кухня", "compost": "🪱 Компост", "machine": "🚜 Crop Machine",
     "craft": "🛠 Крафт", "ferment": "🫙 Ферментация", "traps": "🦀 Ловушки",
     "cave": "🍄 Пещера", "obsidian": "💎 Обсидиан", "power": "⚡ Способности",
-    "deliveries": "📜 Доставки", "other": "🎁 Прочее",
+    "deliveries": "📜 Выгодные доставки", "other": "🎁 Прочее",
 }
 # Optional background events and petting do not crowd the initial notification feed.
 DEFAULT_CATEGORIES = tuple(k for k in CATEGORIES if k not in {"pets", "deliveries", "other", "power"})

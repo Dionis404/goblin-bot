@@ -22,15 +22,15 @@ def settings_view(row):
              f"{prefs.format_time(row['quiet_start'])}–{prefs.format_time(row['quiet_end'])} (UTC{prefs.format_offset(row['utc_offset'])})")
     text = (
         "🌻 <b>Уведомления фермы</b>\n\n"
-        f"Рассылка: <b>{'включена' if enabled else 'выключена'}</b>\n"
+        f"Уведомления: <b>{'включена' if enabled else 'выключена'}</b>\n"
         f"Механики: {len(categories)} из {len(prefs.CATEGORIES)}\n"
         f"Тихие часы: {quiet}\n"
         f"Часовой пояс: UTC{prefs.format_offset(row['utc_offset'])}\n\n"
-        "Бот проверяет свежие снимки фермы и объединяет новые готовые ресурсы "
+        "Бот проверяет данные фермы и объединяет готовые ресурсы и доступные действия "
         "в одно сообщение. Не присылает одно и то же при каждой проверке. "
         "Проверка обычно раз в 5–10 минут, может задержаться при нагрузке. "
         "Если успеть собрать между снимками, уведомления может не быть.\n\n"
-        "Выбери механики ниже. Тихие часы: <code>/farm_quiet 00:00 08:00 +05:00</code>."
+        "Доставки: только доступные заказы с положительной денежной оценкой по медиане цен за 7 дней.\n\nВыбери механики ниже. Тихие часы: <code>/farm_quiet 00:00 08:00 +05:00</code>."
     )
     def button(label, value):
         return InlineKeyboardButton(text=label, callback_data="farm_notify:"+value)
@@ -38,7 +38,7 @@ def settings_view(row):
                for k,label in prefs.CATEGORIES.items()]
     rows = [[button("🔕 Выключить" if enabled else "🔔 Включить", "off" if enabled else "on")]]
     if config.MINIAPP_URL and config.MINIAPP_API_ENABLED:
-        rows.insert(0,[InlineKeyboardButton(text="🌻 Настройки в личном кабинете",web_app=WebAppInfo(url=config.MINIAPP_URL))])
+        rows.insert(0,[InlineKeyboardButton(text="🌻 Настройки в личном кабинете",web_app=WebAppInfo(url=config.MINIAPP_URL+("&" if "?" in config.MINIAPP_URL else "?")+"tab=notify"))])
     rows.extend([choices[i:i+2] for i in range(0,len(choices),2)])
     rows.append([button("Выбрать всё","all"),button("Снять всё","none")])
     rows.append([button("🌙 00:00–08:00", "quiet"),button("Без тихих часов", "loud")])

@@ -5,6 +5,7 @@ A notification requires a snapshot captured after the timer became ready.
 """
 import asyncio
 import html
+import hashlib
 import json
 import logging
 import math
@@ -12,6 +13,8 @@ import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import aiohttp
 
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter, TelegramBadRequest
 from shared import config, db, farm_notifications as prefs
@@ -32,6 +35,8 @@ def classify(row):
     group, name, facility, action = (row.get(k) for k in ("group","name","facility","action"))
     if action in ("Остров закроется","Остров откроется") or (group=="deliveries" and name=="Telegram"):
         return None  # not a verified collectible/reward
+    if group == "deliveries":
+        return "deliveries" if facility == "Profitable Delivery" and finite(row.get("profit")) and row["profit"] > 0 else None
     if group == "mining":
         return "salt" if name=="Salt" else "mining"
     if group == "animals":
@@ -91,10 +96,11 @@ def get_events(timers, categories, captured):
             previous["count"] += int(count)
             previous["quantity"] = previous["quantity"]+quantity if previous["quantity"] is not None and quantity is not None and previous["quantityType"]==row.get("quantityType") else None
             previous["approx"] = previous["approx"] or bool(row.get("approx"))
+            if category=="deliveries": previous["profit"]+=row["profit"]
         else:
             events[key] = {"category":category,"label":fields[2] or fields[1],"action":fields[3],
                            "count":int(count),"quantity":quantity,"quantityType":row.get("quantityType"),
-                           "approx":bool(row.get("approx"))}
+                           "approx":bool(row.get("approx")),"profit":row.get("profit") if category=="deliveries" else None,"requirements":row.get("requirements") if category=="deliveries" else None}
     return events,next_at
 
 
@@ -126,7 +132,7 @@ def notification_text(farm_id, rows, captured, offset):
         grouped[row["category"]].append(row)
     tz=timezone(timedelta(minutes=offset))
     stamp=captured.astimezone(tz).strftime("%d.%m %H:%M")
-    head=f"🌻 <b>Ферма #{farm_id}: пора собирать!</b>\nСнимок {stamp} (UTC{prefs.format_offset(offset)})\n"
+    head=f"🌻 <b>На ферме есть готовые дела</b>\nФерма #{farm_id} · Данные {stamp} (UTC{prefs.format_offset(offset)})\n"
     body=[]
     any_approx=False
     for category,title in prefs.CATEGORIES.items():
@@ -136,17 +142,27 @@ def notification_text(farm_id, rows, captured, offset):
         # Identical labels/actions from several times can be summarized together.
         combined={}
         for item in values:
-            key=(item["label"],item["action"],item["quantityType"],item["approx"])
+            key=(item["label"],item["action"],item["quantityType"],item["approx"],item.get("requirements"))
             prev=combined.get(key)
             if prev:
                 prev["count"]+=item["count"]
                 prev["quantity"]=prev["quantity"]+item["quantity"] if prev["quantity"] is not None and item["quantity"] is not None else None
+                if category=="deliveries": prev["profit"]+=item["profit"]
             else:
                 combined[key]=dict(item)
         for item in combined.values():
             label=html.escape(item["label"][:100])
+            if category=="deliveries":
+                details=html.escape((item.get("requirements") or "")[:180])
+                line=f"• {label} · +{_num(item['profit'])} FLOWER"
+                if details:line+=f" · {details}"
+                body.append(line)
+                continue
             action=html.escape(item["action"][:100])
-            line=f"• {label} · {item['count']} {'объект' if item['count']==1 else 'объектов'}"
+            count=item['count']
+            unit='объектов' if 11<=count%100<=14 else 'объект' if count%10==1 else 'объекта' if 2<=count%10<=4 else 'объектов'
+            line=f"• {label}"
+            if count>1 or not action: line+=f" · {count} {unit}"
             if action: line+=f" · {action}"
             q=item["quantity"]
             if q is not None and item["quantityType"] in ("exact","expected","base","charges","tiles"):
@@ -156,7 +172,9 @@ def notification_text(farm_id, rows, captured, offset):
             if item["approx"]: any_approx=True
             body.append(line)
     site = 'https://sfl.goblincodex.fun' if config.FARM_FEATURE_PUBLIC else 'https://dev.goblincodex.fun'
-    tail=("\n\nВремя некоторых механик расчётное." if any_approx else "")+f'\n<a href="{site}/codex/farms?id={farm_id}">Открыть ферму в GoblinCodex</a>'
+    tail=("\n\nВремя некоторых механик расчётное." if any_approx else "")+f'\n<a href="{site}/codex/farms?id={farm_id}">Открыть ферму на сайте</a>'
+    if grouped.get("deliveries"):
+        tail=f'\nОценка доставок: медиана цен за 7 дней, монеты в эквиваленте FLOWER.\n<a href="{site}/codex?tab=mechanics&amp;ref=operations&amp;farm={farm_id}">Посмотреть заказы</a>'+tail
     # Telegram counts length after HTML processing; conservative raw size limit.
     text=head
     truncated=False
@@ -167,6 +185,59 @@ def notification_text(farm_id, rows, captured, offset):
         text+="\n"+line
     if truncated: text+="\n… Остальные позиции на странице фермы."
     return text+tail
+
+
+def profitable_delivery_rows(payload,captured):
+    """Validate the site's valuation for the EXACT snapshot we are processing.
+    None = valuation unavailable; [] = verified no profitable deliveries.
+    Prices never fall back to raw readiness or unknown costs."""
+    try:
+        if payload.get("status")!="ready" or datetime.fromisoformat(payload["capturedAt"].replace("Z","+00:00"))!=captured:
+            return None
+        orders=payload["orders"]
+        if not isinstance(orders,list) or len(orders)>100:return None
+        result=[]
+        for o in orders:
+            npc,at,profit,cost,reward=o["npc"],o["readyAt"],o["profit"],o["cost"],o["reward"]
+            if not isinstance(npc,str) or not npc or len(npc)>100 or not all(finite(v) for v in (at,profit,cost,reward)) or at<0 or at>captured.timestamp()*1000 or profit<=0 or cost<0 or reward<=0 or not math.isclose(reward-cost,profit,rel_tol=1e-8,abs_tol=1e-9):
+                return None
+            items=o["items"]
+            if not isinstance(items,list) or not items or len(items)>50:return None
+            values=[]
+            for item in items:
+                name,qty=item["name"],item["required"]
+                if not isinstance(name,str) or not name or len(name)>100 or not finite(qty) or qty<=0:return None
+                values.append((name,qty))
+            digest=hashlib.sha256(json.dumps(sorted(values),ensure_ascii=False,separators=(",",":")).encode()).hexdigest()[:20]
+            result.append({"group":"deliveries","facility":"Profitable Delivery","name":npc+":"+digest,"label":npc.capitalize(),"action":"Сдать заказ","at":at,"count":1,"profit":profit,"requirements":", ".join(f"{_num(qty)} {name}" for name,qty in values),"approx":True})
+        return result
+    except (AttributeError,KeyError,ValueError,TypeError,OverflowError):
+        return None
+
+
+async def fetch_profitable_deliveries(farm_id,captured):
+    # Existing shared Docker network; never call the game or trust a user URL.
+    host="astro-dev" if config.PILOT_RELEASE else "astro"
+    url=f"http://{host}:4321/api/farm-profile.json"
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=18),trust_env=False) as session:
+            async with session.get(url,params={"id":str(farm_id),"view":"profitable-deliveries"},allow_redirects=False) as response:
+                if response.status!=200:return None
+                raw=bytearray()
+                async for chunk in response.content.iter_chunked(16384):
+                    raw.extend(chunk)
+                    if len(raw)>256*1024:return None
+                return profitable_delivery_rows(json.loads(raw),captured)
+    except (aiohttp.ClientError,asyncio.TimeoutError,ValueError):
+        return None
+
+
+def last_quiet_end(now,offset,start,end):
+    if start is None or end is None or start==end:return None
+    local=now.astimezone(timezone(timedelta(minutes=offset)))
+    stop=local.replace(hour=end//60,minute=end%60,second=0,microsecond=0)
+    if stop>local:stop-=timedelta(days=1)
+    return stop.astimezone(timezone.utc)
 
 
 async def project(snapshot,captured):
@@ -218,11 +289,13 @@ async def handle_row(conn,bot,row,now,request_budget):
         await _delay(conn,row,quiet or now+DISCOVER)
         return 0
     captured=row["captured_at"]
+    quiet_end=last_quiet_end(now,row["utc_offset"],row["quiet_start"],row["quiet_end"])
+    before_quiet_end=bool(captured and quiet_end and captured<quiet_end)
     # Reuse an existing fresh snapshot exactly once. If stale, queue through
     # the collector; never issue a live SFL request or exceed global queue budget.
-    if not captured or not live_snapshot(row["data"]) or captured>now+timedelta(seconds=30) or now-captured>FRESH or (row["last_snapshot_at"] and captured<=row["last_snapshot_at"]):
+    if not captured or before_quiet_end or not live_snapshot(row["data"]) or captured>now+timedelta(seconds=30) or now-captured>FRESH or (row["last_snapshot_at"] and captured<=row["last_snapshot_at"]):
         last=row["last_requested_at"]
-        if captured and live_snapshot(row["data"]) and captured<=now+timedelta(seconds=30) and now-captured<FRESH:
+        if captured and not before_quiet_end and live_snapshot(row["data"]) and captured<=now+timedelta(seconds=30) and now-captured<FRESH:
             await _delay(conn,row,max(now+timedelta(seconds=POLL_SEC),captured+FRESH))
             return 0
         if request_budget>0 and (last is None or now-last>=RETRY_REQUEST):
@@ -235,9 +308,18 @@ async def handle_row(conn,bot,row,now,request_budget):
         await _delay(conn,row,now+timedelta(seconds=60))
         return 0
     timers=await project(row["data"],captured)
+    delivery_unknown=False
+    if "deliveries" in row["categories"]:
+        delivery_rows=await fetch_profitable_deliveries(row["farm_id"],captured)
+        if delivery_rows is None:delivery_unknown=True
+        else:timers+=delivery_rows
     events,nearest=get_events(timers,set(row["categories"]),captured)
     new,state=new_events(events,row["notified"] or {})
-    next_check=now+DISCOVER
+    if delivery_unknown:
+        # A temporary pricing failure is not proof that previously announced
+        # deliveries disappeared. Preserve their deduplication state.
+        state.update({key:value for key,value in (row["notified"] or {}).items() if key.startswith('["deliveries",')})
+    next_check=now+(FRESH if delivery_unknown else DISCOVER)
     if nearest is not None:
         due=datetime.fromtimestamp(nearest/1000,timezone.utc)
         next_check=min(next_check,max(now+timedelta(seconds=POLL_SEC),captured+FRESH,due))
@@ -250,11 +332,14 @@ async def handle_row(conn,bot,row,now,request_budget):
     if new:
         try:
             from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
-            button = (InlineKeyboardButton(text="⚙️ Личный кабинет",web_app=WebAppInfo(url=config.MINIAPP_URL))
-                      if config.MINIAPP_URL and config.MINIAPP_API_ENABLED else
-                      InlineKeyboardButton(text="⚙️ Настроить уведомления",callback_data="farm_notify:menu"))
+            if config.MINIAPP_URL and config.MINIAPP_API_ENABLED:
+                sep="&" if "?" in config.MINIAPP_URL else "?"
+                keyboard=[[InlineKeyboardButton(text="🌻 Моя ферма",web_app=WebAppInfo(url=config.MINIAPP_URL))],
+                          [InlineKeyboardButton(text="⚙️ Настроить уведомления",web_app=WebAppInfo(url=config.MINIAPP_URL+sep+"tab=notify"))]]
+            else:
+                keyboard=[[InlineKeyboardButton(text="⚙️ Настроить уведомления",callback_data="farm_notify:menu")]]
             await bot.send_message(row["telegram_id"],notification_text(row["farm_id"],new,captured,row["utc_offset"]),
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]),
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),
                 disable_web_page_preview=True)
         except TelegramRetryAfter as exc:
             # Telegram explicitly rejected the request, so retry on a new pass.

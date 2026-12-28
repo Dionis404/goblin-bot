@@ -134,7 +134,8 @@ async def health(request):
     # flag based on the verified Telegram menu registration during startup.
     return reply({"status":"ready","pilot":not config.FARM_FEATURE_PUBLIC,
                   "menuReady":request.app[PILOT_MENU_READY],
-                  "notificationsAvailable":config.FARM_NOTIFICATIONS_ENABLED})
+                  "notificationsAvailable":config.FARM_NOTIFICATIONS_ENABLED,
+                  "profitableDeliveriesOnly":True})
 
 
 def create_app(pilot_menu_ready=False):

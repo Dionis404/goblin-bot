@@ -174,3 +174,55 @@ async def test_unbound_command_does_not_subscribe(monkeypatch):
     message.from_user.id=123
     await ui.cmd_farm_notify(message)
     assert "/start" in message.answer.await_args.args[0]
+
+
+def delivery_payload(**changes):
+    return {"status":"ready","capturedAt":NOW.isoformat(),"orders":[
+        {"npc":"betty","readyAt":MS-1000,"items":[{"name":"Wood","required":10}],
+         "profit":.3,"reward":.5,"cost":.2,**changes}]}
+
+
+def test_only_verified_profitable_delivery():
+    raw=timer(group="deliveries",name="betty",facility=None,action="Сдать заказ")
+    assert job.get_events([raw],{"deliveries"},NOW)==({},None)
+    rows=job.profitable_delivery_rows(delivery_payload(),NOW)
+    assert rows and rows[0]["profit"]==.3
+    assert job.profitable_delivery_rows(delivery_payload(profit=-.1),NOW) is None
+    assert job.profitable_delivery_rows(delivery_payload(profit=.4),NOW) is None  # inconsistent cost
+    assert job.profitable_delivery_rows(delivery_payload(readyAt=MS+1000),NOW) is None
+    assert job.profitable_delivery_rows(delivery_payload(),NOW+timedelta(seconds=1)) is None
+    assert job.profitable_delivery_rows({"status":"ready","capturedAt":NOW.isoformat(),"orders":[]},NOW)==[]
+    events,_=job.get_events(rows,{"deliveries"},NOW)
+    new,state=job.new_events(events,{})
+    text=job.notification_text(62559,new,NOW,300)
+    assert "Выгодные доставки" in text and "+0,3 FLOWER" in text and "10 Wood" in text
+    assert "ref=operations" in text and "farm=62559" in text
+    # Change in market profit does not send the same order again.
+    rows2=job.profitable_delivery_rows(delivery_payload(profit=.4,reward=.6),NOW)
+    updated,_=job.get_events(rows2,{"deliveries"},NOW)
+    assert job.new_events(updated,state)[0]==[]
+
+
+@pytest.mark.asyncio
+async def test_delivery_pricing_failed_preserves_notified(monkeypatch):
+    conn=MagicMock(fetchval=AsyncMock(return_value=1),execute=AsyncMock())
+    bot=MagicMock(send_message=AsyncMock())
+    monkeypatch.setattr(job,"project",AsyncMock(return_value=[timer(group="deliveries",name="betty")]))
+    monkeypatch.setattr(job,"fetch_profitable_deliveries",AsyncMock(return_value=None))
+    events,_=job.get_events(job.profitable_delivery_rows(delivery_payload(),NOW),{"deliveries"},NOW)
+    _,state=job.new_events(events,{})
+    await job.handle_row(conn,bot,record(categories=["deliveries"],notified=state),NOW,1)
+    bot.send_message.assert_not_awaited()
+    assert conn.fetchval.await_args.args[3]==state
+
+
+@pytest.mark.asyncio
+async def test_worker_must_use_post_quiet_snapshot(monkeypatch):
+    conn=MagicMock(fetchval=AsyncMock(return_value=0),execute=AsyncMock())
+    bot=MagicMock(send_message=AsyncMock())
+    monkeypatch.setattr(job,"project",AsyncMock(side_effect=AssertionError("pre-quiet snapshot cannot alert")))
+    # UTC+5 / 17:00 just after silence ended. Snapshot at 16:58.
+    old=record(captured_at=NOW-timedelta(minutes=2),quiet_start=8*60,quiet_end=17*60)
+    assert await job.handle_row(conn,bot,old,NOW,1)==1
+    assert any("INSERT INTO farm_refresh_queue" in call.args[0] for call in conn.execute.await_args_list)
+    bot.send_message.assert_not_awaited()
