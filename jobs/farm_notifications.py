@@ -19,6 +19,7 @@ import aiohttp
 
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter, TelegramBadRequest
 from shared import config, db, farm_notifications as prefs
+from shared import pete_quests
 
 log = logging.getLogger(__name__)
 ENGINE = Path(__file__).resolve().parent.parent / "readiness" / "engine.mjs"
@@ -40,8 +41,10 @@ PROJECT_CACHE = OrderedDict()
 
 def classify(row):
     group, name, facility, action = (row.get(k) for k in ("group","name","facility","action"))
-    if action in ("Остров закроется","Остров откроется") or (group=="deliveries" and name=="Telegram"):
+    if action in ("Остров закроется","Остров откроется"):
         return None  # not a verified collectible/reward
+    if group=="deliveries" and name=="Telegram":
+        return "telegram_quest" if facility=="Telegram" and action=="Ежедневное задание" else None
     if group == "routine":
         return row.get("routineCategory") if row.get("routineCategory") in prefs.ROUTINE_CATEGORIES else None
     if group == "deliveries":
@@ -127,6 +130,7 @@ def get_events(timers, categories, captured, forecast_at=None, wall_at=None):
         if category not in categories or not finite(at) or at < 0 or not finite(count) or count <= 0 or count > 10000:
             continue
         routine=category in prefs.ROUTINE_CATEGORIES
+        if category=="telegram_quest" and at<=0:continue
         if routine:
             expiry=row.get("validUntil")
             if not finite(expiry) or expiry<=int((wall_at or forecast_at or captured).timestamp()*1000) or not row.get("routineKey"):continue
@@ -240,6 +244,7 @@ HEADLINES = {
     "merchant":"🍄 Торговец уже на месте!", "chores":"📜 Можно забрать награды за задания",
     "bounties":"📜 Есть что сдать по баунти", "fishing":"🎣 Ещё можно порыбачить",
     "digging":"🏖 Пора на раскопки", "weather":"🌦 Погода на ферме",
+    "telegram_quest":"🎃 Новое задание от Пампкин Пита!",
 }
 # One small, task-specific sentence adds context without timestamps,
 # explanations of the calculation or a generic technical footer.
@@ -387,6 +392,9 @@ def _routine_line(item, captured, offset):
 
 def _notification_line(row,captured,offset):
     cat=row["category"]
+    if cat=="telegram_quest":
+        detail=row.get("detail")
+        return "Загляни к Пампкин Питу в Telegram за ежедневным заданием."+(f"\n\n{detail}" if detail else "")
     if cat=="deliveries":
         gain=readable_amount(row["profit"],6)
         requirements=(row.get("requirements") or "")[:180]
@@ -440,6 +448,9 @@ def notification_text(farm_id, rows, captured, offset, *, plain=False):
         values=grouped.get(category)
         if not values:continue
         heading=HEADLINES.get(category,title) if single else title
+        if category=="telegram_quest":
+            sections.append((bold(escape(heading))+"\n",[escape(_notification_line(r,captured,offset)) for r in values]))
+            continue
         # Petting is one action for every pet, including NFT pets. The
         # notification counts newly ready pets, while the actual event keys
         # (and deduplication) still keep the individual game objects.
@@ -551,6 +562,40 @@ async def fetch_profitable_deliveries(farm_id,captured):
                 return profitable_delivery_rows(json.loads(raw),captured)
     except (aiohttp.ClientError,asyncio.TimeoutError,ValueError):
         return None
+
+
+async def fetch_pete_prices(farm_id,now):
+    # This is our site's own read-only market valuation, not a call to SFL.
+    host="astro-dev" if config.PILOT_RELEASE else "astro"
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8),trust_env=False) as session:
+            async with session.get(f"http://{host}:4321/api/farm-profile.json",params={"id":str(farm_id),"view":"pete-reward-prices"},allow_redirects=False) as response:
+                if response.status!=200:return {}
+                raw=bytearray()
+                async for chunk in response.content.iter_chunked(8192):
+                    raw.extend(chunk)
+                    if len(raw)>32768:return {}
+                data=json.loads(raw)
+                at=data.get("valuedAt")
+                if data.get("status")!="ready" or not finite(at) or abs(at-now.timestamp()*1000)>300000 or not isinstance(data.get("prices"),dict):return {}
+                return {k:v for k,v in data["prices"].items() if k in pete_quests.LABELS and finite(v) and v>=0}
+    except (aiohttp.ClientError,asyncio.TimeoutError,ValueError,TypeError,AttributeError):
+        return {}
+
+
+def pete_quest_name(snapshot,captured):
+    # The same per-farm quest timestamp that the existing readiness engine
+    # already reads. Only a current quest can have an answer attached; never
+    # infer which question from date or select an answer for the player.
+    try:
+        quest=snapshot["farm"]["telegram"]["quest"]
+        start=quest.get("startAt")
+        name=quest.get("name")
+        if finite(start) and 0<start<=captured.timestamp()*1000 and pete_quests.find_quest(name):
+            return name
+    except (KeyError,AttributeError,TypeError):
+        pass
+    return None
 
 
 def last_quiet_end(now,offset,start,end):
@@ -675,7 +720,7 @@ async def handle_row(conn,bot,row,now,request_budget):
     # Otherwise fall back to normal five-minute discovery. No constant
     # two-minute polling of sleeping/no-op farms.
     soon_ms=int((now+FAST_REFRESH).timestamp()*1000)
-    active=bool(timers and any(isinstance(t,dict) and classify(t) in selected & FORECAST_CATEGORIES and finite(t.get("at")) and 0<=t["at"]<=soon_ms for t in timers))
+    active=bool(timers and any(isinstance(t,dict) and classify(t) in selected & (FORECAST_CATEGORIES|{"telegram_quest"}) and finite(t.get("at")) and 0<=t["at"]<=soon_ms for t in timers))
     interval=FAST_REFRESH if fast and (active or not fresh) else RETRY_REQUEST
     should_request=not valid or boundary or now-captured>=interval
     requested=0
@@ -730,6 +775,13 @@ async def handle_row(conn,bot,row,now,request_budget):
     if stop:
         await _delay(conn,row,stop)
         return requested
+    if any(r["category"]=="telegram_quest" for r in new):
+        name=pete_quest_name(row["data"],captured)
+        if name:
+            prices=await fetch_pete_prices(row["farm_id"],now)
+            detail=pete_quests.describe(name,prices)
+            for event in new:
+                if event["category"]=="telegram_quest":event["detail"]=detail
     if not await _reserve(conn,row,state,captured,next_check):
         return requested
     if new:

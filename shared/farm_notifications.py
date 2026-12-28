@@ -14,12 +14,12 @@ CATEGORIES = {
     "pet_food": "🐾 Кормление питомцев", "pet_fetch": "🐾 Добыча питомцев",
     "merchant": "🍄 Торговец пещеры", "chores": "📜 Выполненные задания",
     "bounties": "📜 Баунти", "fishing": "🎣 Рыбалка", "digging": "🏖 Раскопки",
-    "weather": "🌦 Погода",
+    "weather": "🌦 Погода", "telegram_quest": "🎃 Пампкин Пит",
 
 }
 # Optional background events and petting do not crowd the initial notification feed.
 ROUTINE_CATEGORIES = frozenset({"daily","restock","pet_food","pet_fetch","merchant","chores","bounties","fishing","digging","weather"})
-DEFAULT_CATEGORIES = tuple(k for k in CATEGORIES if k not in {"pets", "deliveries", "other", "power"}|ROUTINE_CATEGORIES)
+DEFAULT_CATEGORIES = tuple(k for k in CATEGORIES if k not in {"pets", "deliveries", "other", "power", "telegram_quest"}|ROUTINE_CATEGORIES)
 
 
 def quiet_until(now: datetime, offset: int, start: int | None, end: int | None):

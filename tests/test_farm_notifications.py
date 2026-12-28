@@ -91,9 +91,9 @@ def test_nightly_wrapper_not_live():
 
 def test_menu_and_safe_message():
     text,keyboard=ui.settings_view(record())
-    assert "30" in text
+    assert "31" in text
     assert sum((button.callback_data or "").startswith("farm_notify:cat:")
-               for row in keyboard.inline_keyboard for button in row)==30
+               for row in keyboard.inline_keyboard for button in row)==31
     events,_=job.get_events([timer(label="<Wheat>")],{"crops"},NOW)
     new,_=job.new_events(events,{})
     text=job.notification_text(62559,new,NOW,300)
@@ -372,7 +372,7 @@ async def test_real_weather_bundles_and_weather_link():
     assert "https://" not in job.notification_text(62559,new,NOW,300)
     assert job.new_events(events,state)[0]==[]
 
-def test_friendly_copy_for_all_30_categories():
+def test_friendly_copy_for_all_31_categories():
     assert set(job.HEADLINES)==set(prefs.CATEGORIES)
     base={"category":"crops","name":"Pepper","label":"Перец","action":"","count":44,
           "quantity":88.2,"quantityType":"expected","approx":True,"predicted":False}
@@ -493,3 +493,48 @@ def test_coalescing_is_bounded_and_only_matching_groups():
     timers[1]["confirmOnly"]=True
     events,_=job.get_events(timers,{"crops","mining"},NOW)
     assert not job.defer_close_collections(timers,events,{},{"crops","mining"},NOW)
+
+@pytest.mark.asyncio
+async def test_pete_quest_uses_actual_snapshot_not_forecast_and_enriches(monkeypatch):
+    quest={"id":62559,"updatedAt":NOW.isoformat(),"farm":{"telegram":{"quest":{"name":"golden-fish","startAt":MS+1000}}}}
+    due=NOW+timedelta(seconds=2)
+    projected=await job.project(quest,NOW)
+    timers=[r for r in projected if r.get("facility")=="Telegram"]
+    assert len(timers)==1 and timers[0]["at"]==MS+1000
+    assert job.get_events(timers,{"deliveries"},due)[0]=={}
+    assert job.get_events(timers,{"telegram_quest"},NOW,forecast_at=due)[0]=={}
+    assert "telegram_quest" not in prefs.DEFAULT_CATEGORIES
+    conn=MagicMock(fetchval=AsyncMock(return_value=1),execute=AsyncMock())
+    bot=MagicMock(send_message=AsyncMock())
+    monkeypatch.setattr(job,"fetch_pete_prices",AsyncMock(return_value={"Coins":.001,"Gem":.1}))
+    row=record(fast_mode=True,categories=["telegram_quest"],captured_at=due,data=quest)
+    await job.handle_row(conn,bot,row,due,1)
+    bot.send_message.assert_awaited_once()
+    text=bot.send_message.await_args.args[1]
+    assert "Новое задание от Пампкин Пита" in text and "Golden Fish" in text
+    assert "🏆 Лучший выбор: Поймать рыбу" in text and "15 гемов" in text and "50 монет" in text
+    state=conn.fetchval.await_args.args[3]
+    assert len(state)==1
+    row=record(fast_mode=True,categories=["telegram_quest"],captured_at=due+timedelta(seconds=10),last_snapshot_at=due,data=quest,notified=state)
+    await job.handle_row(conn,bot,row,due+timedelta(seconds=10),1)
+    assert bot.send_message.await_count==1 and job.fetch_pete_prices.await_count==1
+    # Completing a quest moves startAt to the next day; no second notification today.
+    next_quest={"id":62559,"updatedAt":NOW.isoformat(),"farm":{"telegram":{"quest":{"name":"chicken-race","startAt":MS+86400000}}}}
+    row=record(fast_mode=True,categories=["telegram_quest"],captured_at=due+timedelta(seconds=20),last_snapshot_at=due,data=next_quest,notified=state)
+    await job.handle_row(conn,bot,row,due+timedelta(seconds=20),1)
+    assert bot.send_message.await_count==1 and job.fetch_pete_prices.await_count==1
+
+def test_pete_catalogue_and_best_reward_without_fabricated_values():
+    from shared import pete_quests as p
+    assert len(p.QUESTS)==45
+    assert p.find_quest("ghostly_harvest")[0]=="Ghostly Harvest"
+    assert p.find_quest("Bert’s Portal")[0]=="Bert's Portal"
+    assert p.find_quest("unknown") is None
+    assert p.best_options(p.QUESTS["Golden Fish"],{"Coins":.001,"Gem":.1})=={0}
+    assert p.best_options(p.QUESTS["Golden Fish"],{"Coins":.001})==set()
+    assert p.best_options(p.QUESTS["Wishing Well"],{})=={0}
+    assert p.best_options(p.QUESTS["Bard's Visit"],{"Coins":.001})=={0}
+    assert "Сравнить все награды" in p.describe("Golden Fish",{"Coins":.001})
+    assert "🏆" not in p.describe("Golden Fish",{"Coins":.001})
+    assert p.option_value({"Gem":5}, {}) is None
+    assert all(k in p.LABELS for rewards in p.QUESTS.values() for _,r in rewards for k in r)
