@@ -299,7 +299,7 @@ def _notification_line(row,captured,offset):
     if cat=="deliveries":
         gain=readable_amount(row["profit"],6)
         requirements=(row.get("requirements") or "")[:180]
-        display=f"{row['label'][:100]}: +{gain} FLOWER прибыли" if not gain.startswith("меньше") else f"{row['label'][:100]}: прибыль {gain} FLOWER"
+        display=f"{row['label'][:100]}: ≈ +{gain} FLOWER прибыли" if not gain.startswith("меньше") else f"{row['label'][:100]}: прибыль {gain} FLOWER"
         return display+(f"\n    Понадобится: {requirements}" if requirements else "")
     if cat in prefs.ROUTINE_CATEGORIES:
         return _routine_line(row,captured,offset)
@@ -326,79 +326,70 @@ def _notification_line(row,captured,offset):
         else:unit=" шт."
         pieces.append(qualifier+readable_amount(q)+unit)
     text=label+(": "+", ".join(pieces) if pieces else "")
-    if row.get("predicted"):text+=" ⏳ по таймеру"
     return text
 
 
-def notification_text(farm_id, rows, captured, offset):
-    """Readable, bounded HTML digest. Forecasts are never presented as confirmed."""
+def _uncertain_ready(row):
+    # A short, natural qualifier, not a technical explanation. The amount
+    # itself is still independently marked as exact or estimated.
+    return bool(row.get("predicted") or (row.get("approx") and row["category"] not in prefs.ROUTINE_CATEGORIES and row["category"]!="deliveries"))
+
+
+def notification_text(farm_id, rows, captured, offset, *, plain=False):
+    """Short action-focused digest, with the same content in the plain fallback."""
     grouped=defaultdict(list)
     for row in rows:
         grouped[row["category"]].append(row)
-    tz=timezone(timedelta(minutes=offset))
-    stamp=captured.astimezone(tz).strftime("%d.%m в %H:%M")
     site = 'https://sfl.goblincodex.fun' if config.FARM_FEATURE_PUBLIC else 'https://dev.goblincodex.fun'
-    forecast=any(r.get("predicted") for r in rows)
-    all_forecast=bool(rows) and all(r.get("predicted") for r in rows)
-    approximate=any(r.get("approx") for r in rows if r["category"]!="deliveries")
-    single=len(grouped)==1 and not all_forecast
-    head="" if single else ("⏳ <b>Похоже, пора заглянуть на ферму!</b>" if all_forecast else "🌻 <b>На ферме появились новые дела!</b>")
+    all_uncertain=bool(rows) and all(_uncertain_ready(r) for r in rows)
+    single=len(grouped)==1
+    escape=(lambda value:value) if plain else html.escape
+    bold=(lambda value:value) if plain else (lambda value:"<b>"+value+"</b>")
     sections=[]
     for category,title in prefs.CATEGORIES.items():
         values=grouped.get(category)
         if not values:continue
         topic=CATEGORY_TOPIC.get(category)
         heading=HEADLINES.get(category,title) if single else title
+        if single and all_uncertain:
+            heading="🌻 Похоже, пора за урожаем!" if category=="crops" else "⏳ "+title+": пора проверить"
         link=f"{site}/codex/pogoda-v-sunflower-land" if category=="weather" else f"{site}/codex?tab=mechanics&amp;ref={topic}&amp;farm={farm_id}"
-        heading=f'<a href="{link}">{html.escape(heading)}</a>' if topic else html.escape(heading)
+        heading=escape(heading)
+        if topic and not plain:
+            heading=f'<a href="{link}">{heading}</a>'
         combined={}
         for item in values:
-            key=(item["label"],item["action"],item.get("facility"),item["quantityType"],item["approx"],item.get("requirements"),bool(item.get("predicted")),item.get("detail"))
+            key=(item["label"],item["action"],item.get("facility"),item["quantityType"],_uncertain_ready(item),item.get("requirements"),item.get("detail"))
             prev=combined.get(key)
             if prev:
                 prev["count"]+=item["count"]
                 prev["quantity"]=prev["quantity"]+item["quantity"] if prev["quantity"] is not None and item["quantity"] is not None else None
                 if category=="deliveries":prev["profit"]+=item["profit"]
             else:combined[key]=dict(item)
-        sections.append(("<b>"+heading+"</b>",["• "+html.escape(_notification_line(item,captured,offset)) for item in combined.values()]))
-    foot=[]
-    if forecast:foot.append("⏳ По таймеру: расчёт с последней проверки. Если уже собрал, пропусти.")
-    elif approximate:foot.append("Время готовности примерное. Загляни в игру.")
-    if grouped.get("deliveries"):foot.append("Прибыль примерная, по ценам за 7 дней.")
-    foot.append(f"<i>Ферма #{farm_id} · проверено {stamp}</i>")
-    foot.append(f'<a href="{site}/codex/farms?id={farm_id}">Посмотреть, что ещё готово</a>')
-    tail="\n\n"+"\n".join(foot)
-    text=head
+        lines=[]
+        for item in combined.values():
+            prefix="Возможно: " if _uncertain_ready(item) and not all_uncertain else ""
+            lines.append("• "+escape(prefix+_notification_line(item,captured,offset)))
+        sections.append((bold(heading),lines))
+    text="" if single else bold("⏳ Похоже, пора заглянуть на ферму!" if all_uncertain else "🌻 На ферме появились новые дела!")
     truncated=False
     for heading,lines in sections:
         block=("\n\n" if text else "")+heading
-        # Don't leave a dangling section heading when the digest is truncated.
-        if len(text)+len(block)+1+len(lines[0])+len(tail)+75>3500:
+        if len(text)+len(block)+1+len(lines[0])+75>3500:
             truncated=True;break
         text+=block
         for line in lines:
-            if len(text)+1+len(line)+len(tail)+75>3500:
+            if len(text)+1+len(line)+75>3500:
                 truncated=True;break
             text+="\n"+line
         if truncated:break
-    if truncated:text+="\n\nИ ещё несколько дел. Посмотри на странице фермы."
-    return text+tail
+    if truncated:text+="\n\nИ ещё несколько дел на ферме."
+    return text
 
 
 def notification_plain(farm_id, rows, captured, offset):
-    """Same friendly action lines after a definite HTML rejection, no markup."""
-    lines=["🌻 На ферме появились новые дела!",""]
-    for row in rows:
-        line="• "+_notification_line(row,captured,offset)
-        if len("\n".join(lines))+len(line)>3100:
-            lines.append("И ещё несколько дел. Посмотри в кабинете.");break
-        lines.append(line)
-    if any(r.get("predicted") for r in rows):
-        lines.append("⏳ По моим расчётам уже пора; если ты успел собрать, пропусти.")
-    if any(r["category"]=="deliveries" for r in rows):lines.append("Прибыль примерная, по ценам за 7 дней.")
-    site = "https://sfl.goblincodex.fun" if config.FARM_FEATURE_PUBLIC else "https://dev.goblincodex.fun"
-    lines.append(f"Ферма #{farm_id}: {site}/codex/farms?id={farm_id}")
-    return "\n".join(lines)
+    """Same compact message after a definite HTML rejection."""
+    return notification_text(farm_id, rows, captured, offset, plain=True)
 
 
 def profitable_delivery_rows(payload,captured):

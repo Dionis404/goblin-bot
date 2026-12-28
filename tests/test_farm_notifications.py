@@ -98,7 +98,7 @@ def test_menu_and_safe_message():
     new,_=job.new_events(events,{})
     text=job.notification_text(62559,new,NOW,300)
     assert "&lt;Wheat&gt;" in text and "7,8" in text
-    assert "codex/farms?id=62559" in text
+    assert "codex/farms?id=62559" not in text and "проверено" not in text
 
 
 @pytest.mark.asyncio
@@ -243,7 +243,8 @@ async def test_fast_timer_notifies_at_due_from_same_snapshot(monkeypatch):
     row=record(fast_mode=True,categories=["crops"],last_snapshot_at=NOW,notified=args[3])
     await job.handle_row(conn,bot,row,due,1)
     bot.send_message.assert_awaited_once()
-    assert "по таймеру" in bot.send_message.await_args.args[1]
+    assert "Похоже" in bot.send_message.await_args.args[1]
+    assert "по таймеру" not in bot.send_message.await_args.args[1]
     state=conn.fetchval.await_args.args[3]
     assert len(state)==1
     # Fresh confirmation with same timer must not send a duplicate.
@@ -382,15 +383,19 @@ def test_friendly_copy_for_all_30_categories():
         rendered=job.notification_text(62559,[row],NOW,300)
         assert len(rendered)<1000 and "объектов" not in rendered and "Данные" not in rendered
         assert "<&>" not in rendered
-        assert "codex/farms?id=62559" in rendered
+        assert all(s not in rendered for s in ("codex/farms?id=62559", "проверено", "по таймеру", "с последней проверки", "PRNG", "Время готовности примерное", "Прибыль примерная"))
     harvest=job.notification_text(62559,[base],NOW,300)
-    assert "Пора за урожаем" in harvest and "44 грядки" in harvest and "≈ 88,2 шт." in harvest
+    assert "пора за урожаем" in harvest.lower() and "44 грядки" in harvest and "≈ 88,2 шт." in harvest
     assert "меньше 0,000001 FLOWER" in job.notification_text(62559,[rows[-1]],NOW,300)
     forecast=job.notification_text(62559,[{**base,"predicted":True}],NOW,300)
-    assert "Похоже" in forecast and "по таймеру" in forecast and "с последней проверки" in forecast
+    assert "Похоже" in forecast and "по таймеру" not in forecast and "с последней проверки" not in forecast
+    assert job.notification_plain(62559,[{**base,"predicted":True}],NOW,300) == "🌻 Похоже, пора за урожаем!\n• Перец: 44 грядки, ≈ 88,2 шт."
+    assert job.notification_plain(62559,[{**base,"approx":False,"quantityType":"exact"}],NOW,300) == "🌻 Пора за урожаем!\n• Перец: 44 грядки, 88,2 шт."
+    mixed=job.notification_plain(62559,[{**base,"label":"Перец","approx":False,"quantityType":"exact"},{**base,"label":"Брокколи","predicted":True}],NOW,300)
+    assert "Возможно: Брокколи" in mixed and "Возможно: Перец" not in mixed
     partial=job.notification_text(62559,[{**base,"count":3,"quantity":None}],NOW,300)
     assert "3 грядки" in partial and "шт." not in partial
-    assert "Пора" in job.notification_text(62559,[{**base,"category":"fruit","label":"Яблоко","action":"Пересадить","quantity":None}],NOW,300)
+    assert "пора" in job.notification_text(62559,[{**base,"category":"fruit","label":"Яблоко","action":"Пересадить","quantity":None}],NOW,300).lower()
 
 def test_weather_local_time_and_safe_digest_length():
     base={"category":"weather","label":"Солнечный дождь","action":"Начнётся в ближайшие 2 часа",
@@ -405,5 +410,5 @@ def test_weather_local_time_and_safe_digest_length():
     text=job.notification_text(62559,crops,NOW,300)
     assert len(text)<=3500 and text.count("<b>")==text.count("</b>")
     assert text.count("<a href=")==text.count("</a>") and "И ещё несколько дел" in text
-    assert "codex/farms?id=62559" in text
+    assert "codex/farms?id=62559" not in text and "проверено" not in text
     assert len(job.notification_plain(62559,crops,NOW,300))<4096
