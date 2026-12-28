@@ -14,10 +14,11 @@ CATEGORIES = {
     "pet_food": "🐾 Кормление питомцев", "pet_fetch": "🐾 Добыча питомцев",
     "merchant": "🍄 Торговец пещеры", "chores": "📜 Выполненные задания",
     "bounties": "📜 Баунти", "fishing": "🎣 Рыбалка", "digging": "🏖 Раскопки",
+    "weather": "🌦 Погода",
 
 }
 # Optional background events and petting do not crowd the initial notification feed.
-ROUTINE_CATEGORIES = frozenset({"daily","restock","pet_food","pet_fetch","merchant","chores","bounties","fishing","digging"})
+ROUTINE_CATEGORIES = frozenset({"daily","restock","pet_food","pet_fetch","merchant","chores","bounties","fishing","digging","weather"})
 DEFAULT_CATEGORIES = tuple(k for k in CATEGORIES if k not in {"pets", "deliveries", "other", "power"}|ROUTINE_CATEGORIES)
 
 

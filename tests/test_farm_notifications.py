@@ -91,9 +91,9 @@ def test_nightly_wrapper_not_live():
 
 def test_menu_and_safe_message():
     text,keyboard=ui.settings_view(record())
-    assert "29" in text
+    assert "30" in text
     assert sum((button.callback_data or "").startswith("farm_notify:cat:")
-               for row in keyboard.inline_keyboard for button in row)==29
+               for row in keyboard.inline_keyboard for button in row)==30
     events,_=job.get_events([timer(label="<Wheat>")],{"crops"},NOW)
     new,_=job.new_events(events,{})
     text=job.notification_text(62559,new,NOW,300)
@@ -339,4 +339,33 @@ async def test_real_bundled_routine_engine():
     events,_=job.get_events(rows,{"daily","restock","fishing","digging"},NOW)
     new,state=job.new_events(events,{})
     assert len(new)==4 and all(k.startswith('["routine",') for k in state)
+    assert job.new_events(events,state)[0]==[]
+
+def test_weather_transition_and_confirmation_only():
+    captured=NOW
+    now=NOW+timedelta(seconds=30)
+    t=int((NOW+timedelta(seconds=10)).timestamp()*1000)
+    snapshot={"farm":{"island":{"type":"volcano"},"weather":{"forecast":[{"name":"greatFreeze","startAt":t,"endAt":t+86400000}]}}}
+    assert job.weather_boundary_crossed(snapshot,captured,now)
+    assert not job.weather_boundary_crossed(snapshot,now,now+timedelta(seconds=20))
+    timer={"group":"crops","name":"Wheat","label":"Пшеница","at":t,"count":1,"confirmOnly":True}
+    events,_=job.get_events([timer],{"crops"},captured,now,now)
+    assert not events
+    confirmed,_=job.get_events([timer],{"crops"},now,now,now)
+    assert len(confirmed)==1
+    assert "weather" in prefs.CATEGORIES and "weather" not in prefs.DEFAULT_CATEGORIES
+
+@pytest.mark.asyncio
+async def test_real_weather_bundles_and_weather_link():
+    start=MS-3600000
+    f={"island":{"type":"volcano"},"weather":{"forecast":[{"name":"sunshower","startAt":start,"endAt":start+86400000}]},"crops":{"p":{"x":1,"y":1,"crop":{"name":"Wheat","plantedAt":start,"baseDurationMs":8*3600000}}}}
+    snap={"farm":f,"updatedAt":"2026-12-28T11:00:00Z"}
+    rows=await job.project(snap,NOW)
+    assert next(t for t in rows if t["name"]=="Wheat")["at"]==start+4*3600000
+    routine=await job.project_routine(snap,NOW)
+    events,_=job.get_events(routine,{"weather"},NOW)
+    new,state=job.new_events(events,{})
+    assert len(new)==1
+    assert "Солнечный дождь" in job.notification_text(62559,new,NOW,300)
+    assert "codex/pogoda-v-sunflower-land" in job.notification_text(62559,new,NOW,300)
     assert job.new_events(events,state)[0]==[]

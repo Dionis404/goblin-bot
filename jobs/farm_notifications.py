@@ -35,7 +35,7 @@ MAX_SUBSCRIBERS = 20
 LOCK = 0x60B12
 PROJECT_CACHE_MAX = 256
 PROJECT_CACHE = OrderedDict()
-CATEGORY_TOPIC={"crops":"crops","fruit":"fruits","greenhouse":"greenhouse","mining":"mining","salt":"salt","flowers":"flowers","animals":"animals","pets":"pet-calculator","pet_food":"pet-calculator","pet_fetch":"pet-calculator","honey":"honey","cooking":"food","compost":"compost","machine":"cropmachine","ferment":"fermentation","traps":"crustaceans","cave":"cave","merchant":"cave","obsidian":"obsidian","power":"skills","deliveries":"operations","daily":"chests","restock":"operations","chores":"operations","bounties":"operations","fishing":"bait","digging":"digging"}
+CATEGORY_TOPIC={"crops":"crops","fruit":"fruits","greenhouse":"greenhouse","mining":"mining","salt":"salt","flowers":"flowers","animals":"animals","pets":"pet-calculator","pet_food":"pet-calculator","pet_fetch":"pet-calculator","honey":"honey","cooking":"food","compost":"compost","machine":"cropmachine","ferment":"fermentation","traps":"crustaceans","cave":"cave","merchant":"cave","obsidian":"obsidian","power":"skills","deliveries":"operations","daily":"chests","restock":"operations","chores":"operations","bounties":"operations","fishing":"bait","digging":"digging","weather":"weather"}
 
 
 def classify(row):
@@ -80,6 +80,32 @@ def live_snapshot(data,captured=None):
     return any(k in data for k in ("updatedAt","nft_id"))
 
 
+def weather_boundary_crossed(data, captured, now):
+    """No forecast from a pre-boundary snapshot: the game may select frozen
+    plots or disabled buildings at the boundary, and yields can change."""
+    if not isinstance(data, dict) or not captured or now <= captured:
+        return False
+    farm=data.get("farm")
+    if not isinstance(farm, dict):
+        return False
+    island=farm.get("island")
+    if not isinstance(island,dict) or island.get("type") in (None,"basic"):
+        return False
+    weather=farm.get("weather")
+    if not isinstance(weather,dict):
+        return False
+    low,high=captured.timestamp()*1000,now.timestamp()*1000
+    for field in ("forecast","overlays"):
+        events=weather.get(field)
+        if not isinstance(events,list):
+            continue
+        for event in events[:100]:
+            if isinstance(event,dict) and event.get("name") in ("flood","tornado","insectPlague","greatFreeze","beeMigration","sunshower","heavyRains","bountifulHarvest","fishFrenzy","doubleDelivery","fullMoon"):
+                if any(finite(event.get(k)) and low<event[k]<=high for k in ("startAt","endAt")):
+                    return True
+    return False
+
+
 def finite(value):
     return isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value)
 
@@ -109,7 +135,7 @@ def get_events(timers, categories, captured, forecast_at=None, wall_at=None):
             next_at = at if next_at is None else min(next_at,at)
             continue
         predicted=at>captured_ms
-        if predicted and category not in FORECAST_CATEGORIES:continue
+        if predicted and (category not in FORECAST_CATEGORIES or row.get("confirmOnly")):continue
         fields = [category, *(str(row.get(k) or "")[:120] for k in ("name","label","action","facility")),int(at)]
         if at==0 and row.get("action") in ("Открыть сундук","Дневная награда"):
             fields.append(captured.date().isoformat())
@@ -168,7 +194,7 @@ def notification_text(farm_id, rows, captured, offset):
         values=grouped.get(category)
         if not values: continue
         topic=CATEGORY_TOPIC.get(category)
-        heading=f'<a href="{site}/codex?tab=mechanics&amp;ref={topic}&amp;farm={farm_id}">{html.escape(title)}</a>' if topic else html.escape(title)
+        heading=(f'<a href="{site}/codex/pogoda-v-sunflower-land">{html.escape(title)}</a>' if category=="weather" else f'<a href="{site}/codex?tab=mechanics&amp;ref={topic}&amp;farm={farm_id}">{html.escape(title)}</a>') if topic else html.escape(title)
         body.append("\n<b>"+heading+"</b>")
         # Identical labels/actions from several times can be summarized together.
         combined={}
@@ -383,7 +409,8 @@ async def handle_row(conn,bot,row,now,request_budget):
     before_quiet_end=bool(captured and quiet_end and captured<quiet_end)
     last=row["last_requested_at"]
     valid=bool(captured and live_snapshot(row["data"],captured) and captured<=now+timedelta(seconds=30) and not before_quiet_end)
-    fresh=valid and now-captured<=FRESH
+    boundary=valid and weather_boundary_crossed(row["data"],captured,now)
+    fresh=valid and not boundary and now-captured<=FRESH
     is_new=fresh and (row["last_snapshot_at"] is None or captured>row["last_snapshot_at"])
     selected=set(row["categories"])
     timers=await project_cached(row["farm_id"],row["data"],captured) if fresh and (fast or is_new) else None
@@ -394,7 +421,7 @@ async def handle_row(conn,bot,row,now,request_budget):
     soon_ms=int((now+FAST_REFRESH).timestamp()*1000)
     active=bool(timers and any(isinstance(t,dict) and classify(t) in selected & FORECAST_CATEGORIES and finite(t.get("at")) and 0<=t["at"]<=soon_ms for t in timers))
     interval=FAST_REFRESH if fast and (active or not fresh) else RETRY_REQUEST
-    should_request=not valid or now-captured>=interval
+    should_request=not valid or boundary or now-captured>=interval
     requested=0
     # The pilot uses the SAME shared collector queue and global SFL limiter.
     # A two-minute floor per opted-in farm and queue pressure check prevent
