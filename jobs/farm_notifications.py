@@ -34,6 +34,8 @@ FORECAST_CATEGORIES = frozenset({"crops","fruit","greenhouse","mining","salt","h
 MAX_REQUESTS_PER_PASS = 1
 MAX_QUEUE = 5
 MAX_SUBSCRIBERS = 20
+MAX_BATCHES_PER_PASS = 4
+TRUNCATION_NOTICE = "И ещё несколько дел на ферме."
 LOCK = 0x60B12
 PROJECT_CACHE_MAX = 256
 PROJECT_CACHE = OrderedDict()
@@ -218,7 +220,7 @@ def new_events(events, notified):
         delta=(row["count"] if old==0 else 0) if key.startswith('["routine",') else row["count"]-int(old)
         if delta>0:
             # Partial group: total quantity cannot be apportioned reliably.
-            deltas.append({**row,"count":delta,"quantity":row["quantity"] if old==0 else None})
+            deltas.append({**row,"eventKey":key,"count":delta,"quantity":row["quantity"] if old==0 else None})
     return deltas,{key:1 if key.startswith('["routine",') else row["count"] for key,row in events.items()}
 
 
@@ -513,8 +515,26 @@ def notification_text(farm_id, rows, captured, offset, *, plain=False):
                 truncated=True;break
             text+="\n"+line
         if truncated:break
-    if truncated:text+="\n\nИ ещё несколько дел на ферме."
+    if truncated:text+="\n\n"+TRUNCATION_NOTICE
     return text
+
+
+def notification_batches(farm_id, rows, captured, offset):
+    """Split long digests before reservation. Every row appears in one batch;
+    no truncation marker can consume events that were never shown."""
+    order={name:i for i,name in enumerate(prefs.CATEGORIES)}
+    rows=sorted(rows,key=lambda row:order.get(row["category"],len(order)))
+    batch=[]
+    for row in rows:
+        candidate=batch+[row]
+        rendered=notification_text(farm_id,candidate,captured,offset)
+        if batch and rendered.endswith(TRUNCATION_NOTICE):
+            yield batch
+            batch=[row]
+        else:
+            batch=candidate
+    if batch:
+        yield batch
 
 
 def notification_plain(farm_id, rows, captured, offset):
@@ -680,12 +700,13 @@ def preserve_routine_state(state,old,categories,now):
     return state
 
 
-async def _delay(conn,row,at,requested=None):
+async def _delay(conn,row,at,requested=None,status=None):
     await conn.execute("""
         UPDATE goblin_farm_notifications SET next_check_at=$3,
-          last_requested_at=COALESCE($4,last_requested_at)
+          last_requested_at=COALESCE($4,last_requested_at),
+          last_check_at=now(),last_check_status=COALESCE($5,last_check_status)
         WHERE telegram_id=$1 AND revision=$2
-    """,row["telegram_id"],row["revision"],at,requested)
+    """,row["telegram_id"],row["revision"],at,requested,status)
 
 
 async def _reserve(conn,row,state,captured,next_check):
@@ -693,10 +714,24 @@ async def _reserve(conn,row,state,captured,next_check):
     # Telegram timeout or process restart. Definitive rate-limit rejection is
     # rolled back below. User setting changes invalidate the reservation.
     return await conn.fetchval("""
-        UPDATE goblin_farm_notifications SET notified=$3,last_snapshot_at=$4,next_check_at=$5
+        UPDATE goblin_farm_notifications SET notified=$3,last_snapshot_at=$4,next_check_at=$5,
+          last_check_at=now(),last_check_status='processed'
         WHERE telegram_id=$1 AND revision=$2 AND enabled
         RETURNING telegram_id
     """,row["telegram_id"],row["revision"],state,captured,next_check)
+
+
+async def _delivery_result(conn,row,status,categories,attempt=False):
+    try:
+        await conn.execute("""
+            UPDATE goblin_farm_notifications SET
+              last_delivery_attempt_at=CASE WHEN $5 THEN now() ELSE last_delivery_attempt_at END,
+              last_delivery_at=CASE WHEN $3='sent' THEN now() ELSE last_delivery_at END,
+              last_delivery_status=$3,last_delivery_categories=$4::text[]
+            WHERE telegram_id=$1 AND revision=$2
+        """,row["telegram_id"],row["revision"],status,categories,attempt)
+    except Exception:
+        log.warning("Notification diagnostic write failed",exc_info=False)
 
 
 async def handle_row(conn,bot,row,now,request_budget):
@@ -705,7 +740,7 @@ async def handle_row(conn,bot,row,now,request_budget):
     start_mono=time.monotonic()
     quiet=prefs.quiet_until(now,row["utc_offset"],row["quiet_start"],row["quiet_end"])
     if quiet or not row["categories"]:
-        await _delay(conn,row,quiet or now+DISCOVER)
+        await _delay(conn,row,quiet or now+DISCOVER,status="quiet" if quiet else "no_categories")
         return 0
     captured=row["captured_at"]
     fast=bool(config.PILOT_RELEASE and row.get("fast_mode",False))
@@ -734,12 +769,12 @@ async def handle_row(conn,bot,row,now,request_budget):
         count=await conn.fetchval("SELECT count(*) FROM farm_refresh_queue")
         if count<MAX_QUEUE:
             await conn.execute("INSERT INTO farm_refresh_queue(farm_id) VALUES($1) ON CONFLICT(farm_id) DO NOTHING",row["farm_id"])
-            await _delay(conn,row,now+timedelta(seconds=POLL_SEC*2),now)
+            await _delay(conn,row,now+timedelta(seconds=POLL_SEC*2),now,status="awaiting_snapshot")
             requested=1
     if not fresh or (not fast and not is_new):
         if not requested:
             wait=now+timedelta(seconds=POLL_SEC*2) if should_request else max(now+timedelta(seconds=POLL_SEC),captured+interval)
-            await _delay(conn,row,wait)
+            await _delay(conn,row,wait,status="awaiting_snapshot" if not fresh else "waiting_new_snapshot")
         return requested
     # Reevaluate the last authoritative future timers exactly when they mature;
     # all such alerts are explicitly labelled as forecasts. Never extrapolate
@@ -776,7 +811,7 @@ async def handle_row(conn,bot,row,now,request_budget):
     next_check=min(next_check,now+DISCOVER)
     stop=prefs.quiet_until(now+timedelta(seconds=time.monotonic()-start_mono),row["utc_offset"],row["quiet_start"],row["quiet_end"])
     if stop:
-        await _delay(conn,row,stop)
+        await _delay(conn,row,stop,status="quiet")
         return requested
     if any(r["category"]=="telegram_quest" for r in new):
         name=pete_quest_name(row["data"],captured)
@@ -785,41 +820,75 @@ async def handle_row(conn,bot,row,now,request_budget):
             detail=pete_quests.describe(name,prices)
             for event in new:
                 if event["category"]=="telegram_quest":event["detail"]=detail
-    if not await _reserve(conn,row,state,captured,next_check):
+    if not new:
+        await _reserve(conn,row,state,captured,next_check)
         return requested
-    if new:
+    # Reserve only the rows actually present in each outgoing message. Unsent
+    # batches keep their earlier counts and are retried on the next pass,
+    # including strict mode (last_snapshot_at advances only after the final batch).
+    batches=list(notification_batches(row["farm_id"],new,captured,row["utc_offset"]))
+    committed=dict(state)
+    for event in new:
+        key=event["eventKey"]
+        old=old_state.get(key,0)
+        if finite(old) and old>0:committed[key]=min(int(old),state[key])
+        else:committed.pop(key,None)
+    previous_snapshot=row["last_snapshot_at"]
+    retry_at=now+timedelta(seconds=POLL_SEC)
+    for index,batch in enumerate(batches[:MAX_BATCHES_PER_PASS]):
+        quiet=prefs.quiet_until(now+timedelta(seconds=time.monotonic()-start_mono),row["utc_offset"],row["quiet_start"],row["quiet_end"])
+        if quiet:
+            await _delay(conn,row,quiet,status="quiet")
+            return requested
+        pending=index+1<len(batches)
+        reserved={**committed,**{event["eventKey"]:state[event["eventKey"]] for event in batch}}
+        last_checked=previous_snapshot if pending else captured
+        if not await _reserve(conn,row,reserved,last_checked,retry_at if pending else next_check):
+            return requested
+        # The worker may stop after reservation; record the attempt separately.
+        # The private diagnostic never includes message content or Telegram IDs.
+        categories=sorted({event["category"] for event in batch})
+        await _delivery_result(conn,row,"pending",categories,attempt=True)
+        status="sent"
+        definite_retry=None
         try:
-            await bot.send_message(row["telegram_id"],notification_text(row["farm_id"],new,captured,row["utc_offset"]),
+            await bot.send_message(row["telegram_id"],notification_text(row["farm_id"],batch,captured,row["utc_offset"]),
                 disable_web_page_preview=True)
         except TelegramRetryAfter as exc:
-            # Telegram explicitly rejected the request, so retry on a new pass.
-            await conn.execute("""
-                UPDATE goblin_farm_notifications SET notified=$3,last_snapshot_at=$4,
-                  next_check_at=$5 WHERE telegram_id=$1 AND revision=$2
-            """,row["telegram_id"],row["revision"],row["notified"],row["last_snapshot_at"],
-                now+timedelta(seconds=max(POLL_SEC,exc.retry_after)))
+            status="retry";definite_retry=max(POLL_SEC,exc.retry_after)
         except TelegramForbiddenError:
-            await conn.execute("UPDATE goblin_farm_notifications SET enabled=false,revision=revision+1 WHERE telegram_id=$1 AND revision=$2",row["telegram_id"],row["revision"])
+            status="forbidden"
         except TelegramBadRequest:
             log.warning("Farm readiness HTML message rejected; trying compact plain-text summary")
             try:
-                # A definite server rejection is safe to retry once; no retry
-                # on uncertain timeouts. Avoid untrusted markup or long payload.
-                plain=notification_plain(row["farm_id"],new,captured,row["utc_offset"])
-                await bot.send_message(row["telegram_id"],plain,parse_mode=None,
-                    disable_web_page_preview=True)
+                await bot.send_message(row["telegram_id"],notification_plain(row["farm_id"],batch,captured,row["utc_offset"]),
+                    parse_mode=None,disable_web_page_preview=True)
             except TelegramRetryAfter as exc:
-                await conn.execute("""
-                    UPDATE goblin_farm_notifications SET notified=$3,last_snapshot_at=$4,next_check_at=$5
-                    WHERE telegram_id=$1 AND revision=$2
-                """,row["telegram_id"],row["revision"],row["notified"],row["last_snapshot_at"],now+timedelta(seconds=max(POLL_SEC,exc.retry_after)))
+                status="retry";definite_retry=max(POLL_SEC,exc.retry_after)
             except TelegramForbiddenError:
-                await conn.execute("UPDATE goblin_farm_notifications SET enabled=false,revision=revision+1 WHERE telegram_id=$1 AND revision=$2",row["telegram_id"],row["revision"])
+                status="forbidden"
+            except TelegramBadRequest:
+                # A definite rejection did not deliver this batch. Do not lose it.
+                status="rejected";definite_retry=60
             except Exception:
+                status="uncertain"
                 log.warning("Farm readiness fallback delivery unsuccessful",exc_info=False)
         except Exception:
-            # Network outcome unknown, don't retry same notification blindly.
+            status="uncertain"
             log.warning("Farm readiness delivery uncertain; state reserved",exc_info=True)
+        await _delivery_result(conn,row,status,categories)
+        if definite_retry is not None:
+            # Keep successful earlier batches, but retry the rejected and all
+            # later ones. Leave last_snapshot_at unchanged for strict mode.
+            await _reserve(conn,row,committed,previous_snapshot,now+timedelta(seconds=definite_retry))
+            return requested
+        if status=="forbidden":
+            await conn.execute("UPDATE goblin_farm_notifications SET enabled=false,revision=revision+1 WHERE telegram_id=$1 AND revision=$2",row["telegram_id"],row["revision"])
+            return requested
+        committed=reserved
+        # Uncertain outcome may already have reached Telegram; avoid duplicating
+        # it blindly, but other unattempted batches are still eligible.
+
     return requested
 
 
@@ -845,7 +914,7 @@ async def run_once(bot):
                     budget-=await handle_row(conn,bot,row,now,budget)
                 except Exception:
                     log.warning("Farm readiness check failed",exc_info=True)
-                    await _delay(conn,row,now+timedelta(minutes=5))
+                    await _delay(conn,row,now+timedelta(seconds=30),status="error")
         finally:
             await conn.execute("SELECT pg_advisory_unlock($1)",LOCK)
 

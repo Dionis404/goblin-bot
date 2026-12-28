@@ -1,5 +1,6 @@
 """Private Telegram settings and opt-in for farm readiness."""
 import re
+from datetime import datetime, timedelta, timezone
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message, InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
@@ -20,13 +21,25 @@ def settings_view(row):
     categories = set(row["categories"])
     quiet = ("выключены" if row["quiet_start"] is None else
              f"{prefs.format_time(row['quiet_start'])}–{prefs.format_time(row['quiet_end'])} (UTC{prefs.format_offset(row['utc_offset'])})")
+    diag=prefs.notification_diagnostics(row)
+    def local(value):
+        if not value:return "ещё нет данных"
+        return datetime.fromisoformat(value).astimezone(timezone(timedelta(minutes=row["utc_offset"]))).strftime("%d.%m %H:%M")
+    modes={"disabled":"выключены","quiet":"пауза до "+local(diag["quietUntil"]),"no_categories":"нет выбранных событий","active":"работают"}
+    delivery={"pending":"отправка начата","sent":"отправлено","retry":"повторим после ограничения Telegram","rejected":"Telegram отклонил сообщение","uncertain":"доставка не подтверждена","forbidden":"бот заблокирован"}
+    diagnostics=(f"Сейчас: <b>{modes[diag['mode']]}</b>\n"
+                 f"Последняя проверка: {local(diag['lastCheckAt'])}\n"
+                 f"Последнее успешное сообщение: {local(diag['lastDeliveryAt'])}\n")
+    if diag["lastDeliveryStatus"] in delivery:
+        diagnostics+=f"Последняя попытка: {delivery[diag['lastDeliveryStatus']]}\n"
     text = (
         "🌻 <b>Твои уведомления</b>\n\n"
         f"Уведомления: <b>{'включены' if enabled else 'выключены'}</b>\n"
         f"Режим: {'Быстрые напоминания' if row.get('fast_mode',True) else 'Только после проверки'}\n"
         f"Выбрано событий: {len(categories)} из {len(prefs.CATEGORIES)}\n"
         f"Тихие часы: {quiet}\n"
-        f"Часовой пояс: UTC{prefs.format_offset(row['utc_offset'])}\n\n"
+        f"Часовой пояс: UTC{prefs.format_offset(row['utc_offset'])}\n"
+        f"{diagnostics}\n"
         "Подскажу, когда пора собирать урожай, кормить питомцев или забирать готовые ресурсы. "
         "Соберу новые дела в одно сообщение и не буду повторяться.\n\n"
         "⚡ <b>Быстрые напоминания</b> приходят по таймеру. Активную ферму проверяю до раза в 2 минуты; "

@@ -112,7 +112,8 @@ async def account(request):
     return reply({"status":"ready","account":{"farmId":str(farmer["farm_id"]),
                   "name":farmer["game_username"] or f"Ферма #{farmer['farm_id']}",
                   "ticketsTracked":bool(farmer["tickets_tracked"])},
-                  "available":config.FARM_NOTIFICATIONS_ENABLED,"settings":settings_json(row)})
+                  "available":config.FARM_NOTIFICATIONS_ENABLED,"settings":settings_json(row),
+                  "diagnostics":prefs.notification_diagnostics(row)})
 
 
 @web.middleware

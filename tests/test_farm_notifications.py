@@ -579,3 +579,68 @@ async def test_real_wood_wave_including_instant_repeat():
     msg=job.notification_text(62559,new,NOW,300)
     assert "8 деревьев, ≈ 60,4 шт." in msg
     assert job.new_events(events,state)[0]==[]
+
+@pytest.mark.asyncio
+async def test_midnight_pigs_and_cows_both_notify_without_quiet_hours(monkeypatch):
+    # Reproduce the two readiness times reported by the pilot owner, with
+    # one fresh snapshot covering both and a restarted worker.
+    captured=datetime(2026,12,28,19,5,0,tzinfo=timezone.utc)
+    first=captured+timedelta(minutes=1)
+    second=first+timedelta(minutes=1)
+    rows=[timer(group="animals",name="Pig",label="Свиньи",facility="pigpen",
+                action="Проснутся / нужны корм и опыт",at=int(first.timestamp()*1000),count=6,quantity=None),
+          timer(group="animals",name="Cow",label="Коровы",facility="barn",
+                action="Проснутся / нужны корм и опыт",at=int(second.timestamp()*1000),count=5,quantity=None)]
+    conn=MagicMock(fetchval=AsyncMock(return_value=1),execute=AsyncMock())
+    bot=MagicMock(send_message=AsyncMock())
+    monkeypatch.setattr(job,"project",AsyncMock(return_value=rows))
+    row=record(categories=["animals"],fast_mode=True,captured_at=captured)
+    await job.handle_row(conn,bot,row,first,1)
+    assert "Свиньи" in bot.send_message.await_args.args[1] and "Коровы" not in bot.send_message.await_args.args[1]
+    assert "6 свиней" in bot.send_message.await_args.args[1]
+    state=conn.fetchval.await_args.args[3]
+    await job.handle_row(conn,bot,record(**{**row,"notified":state,"last_snapshot_at":captured}),second,1)
+    assert "Коровы" in bot.send_message.await_args.args[1]
+    assert "5 животных" in bot.send_message.await_args.args[1]
+    assert bot.send_message.await_count==2
+
+@pytest.mark.asyncio
+async def test_long_digest_never_reserves_omitted_rows_and_retries_rejected_batch(monkeypatch):
+    from aiogram.methods import SendMessage
+    # Use many distinct labels to force several Telegram messages, including
+    # an animal row late in category order. Reject only the second message.
+    rows=[timer(name="crop"+str(i),label="Культура "+str(i)+"<>&"*20,count=1)
+          for i in range(65)]
+    rows.append(timer(group="animals",name="Pig",label="Свиньи",facility="pigpen",count=6))
+    monkeypatch.setattr(job,"project",AsyncMock(return_value=rows))
+    conn=MagicMock(fetchval=AsyncMock(return_value=1),execute=AsyncMock())
+    bad=job.TelegramBadRequest(method=SendMessage(chat_id=1,text="x"),message="Rejected")
+    bot=MagicMock(send_message=AsyncMock(side_effect=[None,bad,bad]))
+    row=record(categories=["crops","animals"],fast_mode=False)
+    await job.handle_row(conn,bot,row,NOW,1)
+    # First batch reserved and delivered; second HTML/plain rejected, so only
+    # the first survives. Strict mode must still process the same snapshot.
+    reservations=[c.args for c in conn.fetchval.await_args_list if "SET notified" in c.args[0]]
+    first_state=reservations[0][3]
+    assert 0<len(first_state)<len(rows)
+    assert reservations[-1][3]==first_state and reservations[-1][4] is None
+    assert all(not c.args[1].endswith(job.TRUNCATION_NOTICE) for c in bot.send_message.await_args_list)
+    bot.send_message=AsyncMock()
+    row=record(categories=["crops","animals"],fast_mode=False,notified=first_state)
+    await job.handle_row(conn,bot,row,NOW+timedelta(seconds=61),1)
+    interim=conn.fetchval.await_args.args
+    assert len(interim[3])<len(rows) and interim[4] is None
+    row=record(categories=["crops","animals"],fast_mode=False,notified=interim[3])
+    await job.handle_row(conn,bot,row,NOW+timedelta(seconds=80),1)
+    assert len(conn.fetchval.await_args.args[3])==len(rows)
+    assert any("Свиньи" in c.args[1] for c in bot.send_message.await_args_list)
+    assert all(not c.args[1].endswith(job.TRUNCATION_NOTICE) for c in bot.send_message.await_args_list)
+
+def test_diagnostics_reports_current_quiet_without_exposing_state():
+    now=datetime(2026,12,28,19,7,tzinfo=timezone.utc)
+    row=record(quiet_start=0,quiet_end=480,last_delivery_status="sent",
+               last_delivery_categories=["animals","invalid"],last_delivery_at=now-timedelta(minutes=10),notified={"PRIVATE":1})
+    d=prefs.notification_diagnostics(row,now)
+    assert d["mode"]=="quiet" and d["quietUntil"]=="2026-12-29T03:00:00+00:00"
+    assert d["lastDeliveryAt"]=="2026-12-28T18:57:00+00:00" and d["lastDeliveryCategories"]==["animals"]
+    assert "PRIVATE" not in str(d)

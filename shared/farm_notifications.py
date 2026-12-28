@@ -36,6 +36,21 @@ def quiet_until(now: datetime, offset: int, start: int | None, end: int | None):
     return stop.astimezone(timezone.utc)
 
 
+def notification_diagnostics(row, now: datetime | None = None):
+    """Only for the verified, bound subscriber. No farm data or event keys."""
+    now = now or datetime.now(timezone.utc)
+    def iso(value):
+        return value.isoformat() if isinstance(value, datetime) else None
+    quiet=quiet_until(now,row["utc_offset"],row["quiet_start"],row["quiet_end"])
+    mode="disabled" if not row["enabled"] else "no_categories" if not row["categories"] else "quiet" if quiet else "active"
+    return {"mode":mode,"quietUntil":iso(quiet),"lastCheckAt":iso(row.get("last_check_at")),
+            "lastCheckStatus":row.get("last_check_status"),"lastSnapshotAt":iso(row.get("last_snapshot_at")),
+            "nextCheckAt":iso(row.get("next_check_at")),"lastDeliveryAt":iso(row.get("last_delivery_at")),
+            "lastDeliveryAttemptAt":iso(row.get("last_delivery_attempt_at")),
+            "lastDeliveryStatus":row.get("last_delivery_status"),
+            "lastDeliveryCategories":[c for c in (row.get("last_delivery_categories") or []) if c in CATEGORIES]}
+
+
 def format_offset(value: int) -> str:
     return f"{'+' if value >= 0 else '-'}{abs(value)//60:02}:{abs(value)%60:02}"
 

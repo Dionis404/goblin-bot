@@ -78,6 +78,9 @@ async def test_real_http_account_and_save(monkeypatch):
         data=await r.json()
         assert data["account"]=={"farmId":"62559","name":"Test Farm","ticketsTracked":True}
         assert "telegram_id" not in json.dumps(data)
+        assert data["diagnostics"]["mode"]=="disabled"
+        assert "notified" not in data["diagnostics"]
+        assert "lastDeliveryStatus" in data["diagnostics"]
         assert r.headers["Cache-Control"]=="no-store"
         bound.assert_awaited_once_with(UID)
         r=await client.post("/miniapp/account",json={"initData":signed(),"settings":settings()})
