@@ -227,7 +227,7 @@ def _num(value):
 HEADLINES = {
     "crops":"🌻 Пора за урожаем!", "fruit":"🍎 Пора во фруктовый сад!",
     "greenhouse":"🌱 Загляни в теплицу!", "mining":"⛏ Пора за ресурсами!",
-    "salt":"🧂 Пора собирать соль", "honey":"🍯 Пора за мёдом!",
+    "salt":"🧂 Пора собирать соль!", "honey":"🍯 Пора за мёдом!",
     "animals":"🐄 Животные ждут внимания", "pets":"🐾 Питомцам пора уделить внимание",
     "flowers":"🌷 Пора собирать цветы!", "cooking":"🍳 Загляни на кухню!",
     "compost":"🪱 Пора проверить компостеры!", "machine":"🚜 Пора к Crop Machine!",
@@ -265,26 +265,28 @@ READY_INTRO = {
     "other":"Есть дела, которые можно выполнить:",
     "deliveries":"Нашёл доставки, на которых можно заработать:",
 }
+# Reminders based on the timer use invitations to act rather than
+# asserting that an unobserved collection is ready.
 CHECK_INTRO = {
-    "crops":"Похоже, урожай уже поспел. Вот что можно собрать:",
-    "fruit":"Похоже, фрукты уже поспели. Вот что можно собрать:",
-    "greenhouse":"Похоже, в теплице уже пора за урожаем:",
-    "mining":"Кажется, ресурсы уже восстановились. Посмотри, что можно добыть:",
-    "salt":"Похоже, соль уже готова к сбору:",
-    "honey":"Кажется, ульи уже наполнились:",
-    "animals":"Похоже, животным уже пора уделить внимание:",
-    "pets":"Кажется, питомцы ждут твоего внимания:",
-    "flowers":"Похоже, цветы уже распустились:",
-    "cooking":"Похоже, на кухне уже есть готовые блюда:",
-    "compost":"Похоже, компостеры уже закончили работу:",
-    "machine":"Кажется, урожай в машине уже можно забрать:",
-    "craft":"Похоже, в мастерской уже есть что забрать:",
-    "ferment":"Похоже, продукция уже готова:",
-    "traps":"Кажется, уже пора проверить ловушки:",
-    "cave":"Похоже, в пещере уже есть дела:",
-    "obsidian":"Похоже, обсидиан уже можно собрать:",
-    "power":"Кажется, способности уже доступны:",
-    "other":"Похоже, уже есть дела:",
+    "crops":"Загляни на грядки и собери урожай:",
+    "fruit":"Загляни в сад и собери фрукты:",
+    "greenhouse":"Проверь, что выросло в теплице:",
+    "mining":"Отправляйся пополнять запасы ресурсов:",
+    "salt":"Загляни на соляную ферму и пополни запасы:",
+    "honey":"Загляни к пчёлам за мёдом:",
+    "animals":"Загляни к животным, не забудь о них:",
+    "pets":"Удели немного времени своим питомцам:",
+    "flowers":"Загляни на клумбы за цветами:",
+    "cooking":"Загляни на кухню за блюдами:",
+    "compost":"Проверь компостеры и забери содержимое:",
+    "machine":"Загляни к машине за урожаем:",
+    "craft":"Проверь, что можно забрать из мастерской:",
+    "ferment":"Загляни за продукцией:",
+    "traps":"Проверь ловушки и забери улов:",
+    "cave":"Загляни в пещеру за добычей:",
+    "obsidian":"Загляни к лавовым ямам за обсидианом:",
+    "power":"Не забудь проверить свои способности:",
+    "other":"Загляни за наградами:",
 }
 COUNT_WORDS = {
     "crops":("грядка","грядки","грядок"), "fruit":("участок","участка","участков"),
@@ -453,7 +455,7 @@ def notification_text(farm_id, rows, captured, offset, *, plain=False):
             if confirmed:
                 pet_lines.append("Пора погладить "+plural_count(confirmed,forms)+".")
             if estimated:
-                pet_lines.append("Похоже, пора погладить "+("ещё " if confirmed else "")+plural_count(estimated,forms)+".")
+                pet_lines.append(("Проверь ещё " if confirmed else "Пора погладить ")+plural_count(estimated,forms)+".")
             if not values:
                 heading="🐾 Питомцы ждут ласки!" if single else title
                 sections.append((bold(escape(heading))+("\n" if single else ""),[escape(line) for line in pet_lines]))
@@ -461,13 +463,13 @@ def notification_text(farm_id, rows, captured, offset, *, plain=False):
         intro=""
         if single:
             if all_uncertain:
-                intro=CHECK_INTRO.get(category,"Похоже, уже пора заглянуть:")
+                intro=CHECK_INTRO.get(category,"Загляни на ферму:")
             elif any(_uncertain_ready(r) for r in values):
                 intro="Загляни на ферму: есть дела, которыми можно заняться."
             else:
                 intro=READY_INTRO.get(category,"")
             if category=="fruit" and any(r["action"]=="Пересадить" for r in values):
-                intro="Загляни в сад, похоже, растениям пора уделить внимание:" if all_uncertain else "В саду есть растения, которым пора уделить внимание:"
+                intro="Загляни в сад и проверь растения:" if all_uncertain else "В саду есть растения, которым пора уделить внимание:"
         heading=bold(escape(heading))
         if intro:
             heading+="\n\n"+escape(intro)
@@ -482,10 +484,10 @@ def notification_text(farm_id, rows, captured, offset, *, plain=False):
             else:combined[key]=dict(item)
         lines=["• "+escape(line) for line in pet_lines]
         for item in combined.values():
-            prefix="Возможно: " if _uncertain_ready(item) and not all_uncertain else ""
+            prefix="Проверь: " if _uncertain_ready(item) and not all_uncertain else ""
             lines.append("• "+escape(prefix+_notification_line(item,captured,offset)))
         sections.append((heading,lines))
-    text="" if single else bold("⏳ Похоже, пора заглянуть на ферму!" if all_uncertain else "🌻 На ферме появились новые дела!")
+    text="" if single else bold("🌻 Пора заглянуть на ферму!" if all_uncertain else "🌻 На ферме появились новые дела!")
     truncated=False
     for heading,lines in sections:
         block=("\n\n" if text else "")+heading

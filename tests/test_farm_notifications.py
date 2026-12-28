@@ -244,7 +244,7 @@ async def test_fast_timer_notifies_at_due_from_same_snapshot(monkeypatch):
     row=record(fast_mode=True,categories=["crops"],last_snapshot_at=NOW,notified=args[3])
     await job.handle_row(conn,bot,row,due,1)
     bot.send_message.assert_awaited_once()
-    assert "Похоже" in bot.send_message.await_args.args[1]
+    assert "Загляни на грядки" in bot.send_message.await_args.args[1]
     assert "по таймеру" not in bot.send_message.await_args.args[1]
     state=conn.fetchval.await_args.args[3]
     assert len(state)==1
@@ -389,13 +389,18 @@ def test_friendly_copy_for_all_30_categories():
     assert "пора за урожаем" in harvest.lower() and "44 грядки" in harvest and "≈ 88,2 шт." in harvest
     assert "меньше 0,000001 FLOWER" in job.notification_text(62559,[rows[-1]],NOW,300)
     forecast=job.notification_text(62559,[{**base,"predicted":True}],NOW,300)
-    assert "Похоже" in forecast and "по таймеру" not in forecast and "с последней проверки" not in forecast
-    assert job.notification_plain(62559,[{**base,"predicted":True}],NOW,300) == "🌻 Пора за урожаем!\n\nПохоже, урожай уже поспел. Вот что можно собрать:\n• Перец: 44 грядки, ≈ 88,2 шт."
+    assert "Загляни на грядки" in forecast and "по таймеру" not in forecast and "с последней проверки" not in forecast
+    assert job.notification_plain(62559,[{**base,"predicted":True}],NOW,300) == "🌻 Пора за урожаем!\n\nЗагляни на грядки и собери урожай:\n• Перец: 44 грядки, ≈ 88,2 шт."
     assert job.notification_plain(62559,[{**base,"approx":False,"quantityType":"exact"}],NOW,300) == "🌻 Пора за урожаем!\n\nУрожай поспел! Вот что можно собрать:\n• Перец: 44 грядки, 88,2 шт."
     mixed=job.notification_plain(62559,[{**base,"label":"Перец","approx":False,"quantityType":"exact"},{**base,"label":"Брокколи","predicted":True}],NOW,300)
-    assert "Возможно: Брокколи" in mixed and "Возможно: Перец" not in mixed
+    assert "Проверь: Брокколи" in mixed and "Проверь: Перец" not in mixed
     banana={**base,"category":"fruit","label":"Банан","name":"Banana","count":1,"quantity":1.7,"predicted":True}
-    assert job.notification_plain(62559,[banana],NOW,300) == "🍎 Пора во фруктовый сад!\n\nПохоже, фрукты уже поспели. Вот что можно собрать:\n• Банан: 1 участок, ≈ 1,7 шт."
+    assert job.notification_plain(62559,[banana],NOW,300) == "🍎 Пора во фруктовый сад!\n\nЗагляни в сад и собери фрукты:\n• Банан: 1 участок, ≈ 1,7 шт."
+    salt={**base,"category":"salt","name":"Salt","label":"Соль","count":6,"quantity":102,"quantityType":"exact","predicted":True}
+    assert job.notification_plain(62559,[salt],NOW,300)=="🧂 Пора собирать соль!\n\nЗагляни на соляную ферму и пополни запасы:\n• Соль: 6 участков, 102 шт."
+    for category in job.CHECK_INTRO:
+        sample=job.notification_text(62559,[{**base,"category":category,"predicted":True}],NOW,300).lower()
+        assert all(word not in sample for word in ("похоже", "кажется", "возможно"))
     partial=job.notification_text(62559,[{**base,"count":3,"quantity":None}],NOW,300)
     assert "3 грядки" in partial and "шт." not in partial
     assert "пора" in job.notification_text(62559,[{**base,"category":"fruit","label":"Яблоко","action":"Пересадить","quantity":None}],NOW,300).lower()
@@ -437,13 +442,13 @@ def test_pet_petting_digest_summarizes_new_pets_without_names():
     events,_=job.get_events(timers,{"pets"},NOW,forecast_at=NOW+timedelta(seconds=2))
     new,state=job.new_events(events,{})
     assert len(state)==5
-    assert job.notification_plain(62559,new,NOW,300)=="🐾 Питомцы ждут ласки!\n\nПохоже, пора погладить 5 питомцев."
+    assert job.notification_plain(62559,new,NOW,300)=="🐾 Питомцы ждут ласки!\n\nПора погладить 5 питомцев."
     assert job.new_events(events,state)[0]==[]
     timers[0]["at"]=MS-1000
     events,_=job.get_events(timers,{"pets"},NOW,forecast_at=NOW+timedelta(seconds=2))
     new,_=job.new_events(events,{})
     text=job.notification_plain(62559,new,NOW,300)
-    assert "Пора погладить 1 питомца." in text and "Похоже, пора погладить ещё 4 питомцев." in text
+    assert "Пора погладить 1 питомца." in text and "Проверь ещё 4 питомцев." in text
     assert all(t["name"] not in text for t in timers)
     # Different actions remain visible, rather than disappearing into petting.
     other={**new[0],"action":"Нужно лечение","label":"A","count":1}
