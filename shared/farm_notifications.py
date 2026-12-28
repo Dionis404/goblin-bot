@@ -36,6 +36,18 @@ def quiet_until(now: datetime, offset: int, start: int | None, end: int | None):
     return stop.astimezone(timezone.utc)
 
 
+def next_quiet_window(now: datetime, offset: int, start: int | None, end: int | None):
+    """Upcoming quiet interval in UTC, including schedules crossing midnight."""
+    if start is None or end is None or start == end or quiet_until(now,offset,start,end):
+        return None
+    local=now.astimezone(timezone(timedelta(minutes=offset)))
+    begin=local.replace(hour=start//60,minute=start%60,second=0,microsecond=0)
+    if begin<=local:
+        begin+=timedelta(days=1)
+    finish=begin+timedelta(minutes=(end-start)%1440)
+    return begin.astimezone(timezone.utc),finish.astimezone(timezone.utc)
+
+
 def notification_diagnostics(row, now: datetime | None = None):
     """Only for the verified, bound subscriber. No farm data or event keys."""
     now = now or datetime.now(timezone.utc)

@@ -35,6 +35,8 @@ MAX_REQUESTS_PER_PASS = 1
 MAX_QUEUE = 5
 MAX_SUBSCRIBERS = 20
 MAX_BATCHES_PER_PASS = 4
+QUIET_PREVIEW_LEAD = timedelta(minutes=30)
+QUIET_PREVIEW_HORIZON = timedelta(hours=1)
 TRUNCATION_NOTICE = "И ещё несколько дел на ферме."
 LOCK = 0x60B12
 PROJECT_CACHE_MAX = 256
@@ -734,6 +736,121 @@ async def _delivery_result(conn,row,status,categories,attempt=False):
         log.warning("Notification diagnostic write failed",exc_info=False)
 
 
+def pending_quiet_preview(row,now):
+    window=prefs.next_quiet_window(now,row["utc_offset"],row["quiet_start"],row["quiet_end"])
+    if not window or row.get("quiet_preview_at")==window[0] or not set(row["categories"]) & FORECAST_CATEGORIES:
+        return None
+    return window
+
+
+def quiet_preview_check(row,now,next_check):
+    window=pending_quiet_preview(row,now)
+    if window:
+        target=window[0]-QUIET_PREVIEW_LEAD
+        if target>now:
+            return min(next_check,target)
+    return next_check
+
+
+def quiet_preview_rows(timers,categories,start,end):
+    """Current snapshot: only selected timed actions in the FIRST quiet hour."""
+    lower=int(start.timestamp()*1000)
+    upper=int(min(start+QUIET_PREVIEW_HORIZON,end).timestamp()*1000)
+    end_ms=int(end.timestamp()*1000)
+    grouped={}
+    for t in timers:
+        if not isinstance(t,dict) or t.get("confirmOnly"):
+            continue
+        category=classify(t)
+        at,count=t.get("at"),t.get("count")
+        if category not in categories & FORECAST_CATEGORIES or not finite(at) or not finite(count) or not 1<=count<=10000:
+            continue
+        if not lower<=at<=upper or at>=end_ms:
+            continue
+        label=str(t.get("label") or t.get("name") or "")[:100]
+        name=str(t.get("name") or "")[:100]
+        action=str(t.get("action") or "")[:100]
+        facility=str(t.get("facility") or "")[:100]
+        if not label:
+            continue
+        group=_collection_group(category,name,action,facility)
+        previous=grouped.get(group)
+        if previous:
+            previous["count"]+=int(count)
+            previous["first"]=min(previous["first"],int(at))
+            previous["last"]=max(previous["last"],int(at))
+        else:
+            grouped[group]={"category":category,"name":name,"label":label,"action":action,"facility":facility,
+                            "count":int(count),"first":int(at),"last":int(at)}
+    return sorted(grouped.values(),key=lambda r:(r["first"],r["label"]))
+
+
+def quiet_preview_text(rows,start,now,offset):
+    tz=timezone(timedelta(minutes=offset))
+    def clock(ms):return datetime.fromtimestamp(ms/1000,tz).strftime("%H:%M")
+    def minutes(ms):return max(1,math.ceil((ms/1000-now.timestamp())/60))
+    heading=f"🌙 <b>Скоро тихие часы!</b>\n\nПосле {start.astimezone(tz).strftime('%H:%M')} на ферме ожидаются:"
+    lines=[]
+    for r in rows[:12]:
+        caption=_count_caption(r)
+        label=r["label"]
+        if r["category"]=="pets" and r["action"] in ("Погладить питомца","Можно погладить"):
+            label="Питомцы";caption=plural_count(r["count"],("питомец","питомца","питомцев"))
+        action=ACTION_COPY.get(r["action"],r["action"])
+        if r["category"] in {"crops","fruit","greenhouse","mining","salt","honey","flowers"} and r["action"]!="Пересадить":
+            action=""
+        fields=[caption,action]
+        first,last=r["first"],r["last"]
+        when=clock(first) if clock(first)==clock(last) else clock(first)+"–"+clock(last)
+        wait=str(minutes(first)) if minutes(first)==minutes(last) else str(minutes(first))+"–"+str(minutes(last))
+        detail=", ".join(v for v in fields if v)
+        line="• "+html.escape(label+((": "+detail) if detail else "")+f" в {when} (через {wait} мин)")
+        if len(heading)+sum(len(x)+1 for x in lines)+len(line)+200>3500:
+            break
+        lines.append(line)
+    if len(rows)>len(lines):
+        lines.append(f"• Ещё {len(rows)-len(lines)} дел")
+    return heading+"\n"+"\n".join(lines)+"\n\nЕсли не хочется оставлять их до утра, можно немного подождать."
+
+
+async def send_quiet_preview(conn,bot,row,rows,start,now):
+    # Separate reservation: a preview must NOT mark the coming harvest sent.
+    if not await conn.fetchval("""
+        UPDATE goblin_farm_notifications SET quiet_preview_at=$3
+        WHERE telegram_id=$1 AND revision=$2 AND enabled
+          AND quiet_preview_at IS DISTINCT FROM $3
+        RETURNING telegram_id
+    """,row["telegram_id"],row["revision"],start):
+        return None
+    categories=sorted({r["category"] for r in rows})
+    await _delivery_result(conn,row,"pending",categories,attempt=True)
+    status="sent";retry=None
+    try:
+        # Escape all dynamic labels; the preview has a bounded number of lines.
+        text=quiet_preview_text(rows,start,now,row["utc_offset"])
+        await bot.send_message(row["telegram_id"],text,disable_web_page_preview=True)
+    except TelegramRetryAfter as exc:
+        status="retry";retry=now+timedelta(seconds=max(POLL_SEC,exc.retry_after))
+    except TelegramForbiddenError:
+        status="forbidden"
+    except TelegramBadRequest:
+        status="rejected";retry=now+timedelta(seconds=60)
+    except Exception:
+        status="uncertain"
+        log.warning("Quiet preview delivery uncertain; reservation preserved",exc_info=False)
+    await _delivery_result(conn,row,status,categories)
+    if status=="forbidden":
+        await conn.execute("UPDATE goblin_farm_notifications SET enabled=false,revision=revision+1 WHERE telegram_id=$1 AND revision=$2",row["telegram_id"],row["revision"])
+        return start
+    if retry is not None:
+        await conn.execute("""
+            UPDATE goblin_farm_notifications SET quiet_preview_at=$3
+            WHERE telegram_id=$1 AND revision=$2 AND quiet_preview_at=$4
+        """,row["telegram_id"],row["revision"],row.get("quiet_preview_at"),start)
+        return min(retry,start)
+    return None
+
+
 async def handle_row(conn,bot,row,now,request_budget):
     if not config.farm_feature_allowed(row["farm_id"],row["telegram_id"]):
         return 0
@@ -752,7 +869,9 @@ async def handle_row(conn,bot,row,now,request_budget):
     fresh=valid and not boundary and now-captured<=FRESH
     is_new=fresh and (row["last_snapshot_at"] is None or captured>row["last_snapshot_at"])
     selected=set(row["categories"])
-    timers=await project_cached(row["farm_id"],row["data"],captured) if fresh and (fast or is_new) else None
+    preview=pending_quiet_preview(row,now)
+    preview_open=bool(preview and preview[0]-QUIET_PREVIEW_LEAD<=now<preview[0])
+    timers=await project_cached(row["farm_id"],row["data"],captured) if fresh and (fast or is_new or preview_open) else None
     # Active-window refresh is adaptive: the fast pilot's two-minute floor is
     # only used if a selected timer is ready or approaches within two minutes.
     # Otherwise fall back to normal five-minute discovery. No constant
@@ -769,12 +888,21 @@ async def handle_row(conn,bot,row,now,request_budget):
         count=await conn.fetchval("SELECT count(*) FROM farm_refresh_queue")
         if count<MAX_QUEUE:
             await conn.execute("INSERT INTO farm_refresh_queue(farm_id) VALUES($1) ON CONFLICT(farm_id) DO NOTHING",row["farm_id"])
-            await _delay(conn,row,now+timedelta(seconds=POLL_SEC*2),now,status="awaiting_snapshot")
+            await _delay(conn,row,quiet_preview_check(row,now,now+timedelta(seconds=POLL_SEC*2)),now,status="awaiting_snapshot")
             requested=1
+    if fresh and preview_open and timers is not None:
+        wall=now+timedelta(seconds=time.monotonic()-start_mono)
+        if wall+timedelta(seconds=POLL_SEC)<preview[0] and wall-captured<=FRESH:
+            upcoming=quiet_preview_rows(timers,selected,*preview)
+            if upcoming:
+                retry=await send_quiet_preview(conn,bot,row,upcoming,preview[0],wall)
+                if retry is not None:
+                    await _delay(conn,row,retry,status="waiting_new_snapshot")
+                    return requested
     if not fresh or (not fast and not is_new):
         if not requested:
             wait=now+timedelta(seconds=POLL_SEC*2) if should_request else max(now+timedelta(seconds=POLL_SEC),captured+interval)
-            await _delay(conn,row,wait,status="awaiting_snapshot" if not fresh else "waiting_new_snapshot")
+            await _delay(conn,row,quiet_preview_check(row,now,wait),status="awaiting_snapshot" if not fresh else "waiting_new_snapshot")
         return requested
     # Reevaluate the last authoritative future timers exactly when they mature;
     # all such alerts are explicitly labelled as forecasts. Never extrapolate
@@ -808,7 +936,7 @@ async def handle_row(conn,bot,row,now,request_budget):
         due=datetime.fromtimestamp(nearest/1000,timezone.utc)
         next_check=min(next_check,max(now+timedelta(seconds=POLL_SEC),due))
     # Do not let a forecast age out unnoticed. Request again after the interval.
-    next_check=min(next_check,now+DISCOVER)
+    next_check=quiet_preview_check(row,now,min(next_check,now+DISCOVER))
     stop=prefs.quiet_until(now+timedelta(seconds=time.monotonic()-start_mono),row["utc_offset"],row["quiet_start"],row["quiet_end"])
     if stop:
         await _delay(conn,row,stop,status="quiet")

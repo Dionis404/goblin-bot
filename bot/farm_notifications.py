@@ -38,6 +38,7 @@ def settings_view(row):
         f"Режим: {'Быстрые напоминания' if row.get('fast_mode',True) else 'Только после проверки'}\n"
         f"Выбрано событий: {len(categories)} из {len(prefs.CATEGORIES)}\n"
         f"Тихие часы: {quiet}\n"
+        "За 30 минут до тишины напомню о делах, которые будут готовы в её первый час.\n"
         f"Часовой пояс: UTC{prefs.format_offset(row['utc_offset'])}\n"
         f"{diagnostics}\n"
         "Подскажу, когда пора собирать урожай, кормить питомцев или забирать готовые ресурсы. "

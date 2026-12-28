@@ -644,3 +644,79 @@ def test_diagnostics_reports_current_quiet_without_exposing_state():
     assert d["mode"]=="quiet" and d["quietUntil"]=="2026-12-29T03:00:00+00:00"
     assert d["lastDeliveryAt"]=="2026-12-28T18:57:00+00:00" and d["lastDeliveryCategories"]==["animals"]
     assert "PRIVATE" not in str(d)
+
+def test_quiet_preview_cross_midnight_and_selected_window():
+    # 23:30 local, quiet 00:00–08:00, upcoming UTC timestamps straddle local midnight.
+    now=datetime(2026,12,28,18,30,tzinfo=timezone.utc)
+    row=record(quiet_start=0,quiet_end=480,utc_offset=300,categories=["mining","animals","crops"])
+    start,end=job.pending_quiet_preview(row,now)
+    assert start==datetime(2026,12,28,19,0,tzinfo=timezone.utc)
+    assert end==datetime(2026,12,29,3,0,tzinfo=timezone.utc)
+    def ts(minutes):return int((start+timedelta(minutes=minutes)).timestamp()*1000)
+    timers=[timer(group="mining",name="Wood",label="Древесина",count=4,at=ts(10)),
+            timer(group="mining",name="Wood",label="Древесина",count=4,at=ts(11)),
+            timer(group="animals",name="Cow",label="Коровы",facility="barn",count=5,action="Проснутся / нужны корм и опыт",at=ts(25)),
+            timer(group="crops",name="Wheat",label="Пшеница",at=ts(60),count=1),
+            timer(group="crops",name="Early",label="До тишины",at=ts(-1)),
+            timer(group="crops",name="Late",label="После первого часа",at=ts(61)),
+            timer(group="crops",name="Blocked",label="Не подтверждено",at=ts(15),confirmOnly=True),
+            timer(group="fruit",name="Banana",label="Отключено",at=ts(15))]
+    upcoming=job.quiet_preview_rows(timers,set(row["categories"]),start,end)
+    assert [(r["name"],r["count"]) for r in upcoming]==[("Wood",8),("Cow",5),("Wheat",1)]
+    msg=job.quiet_preview_text(upcoming,start,now,300)
+    assert "8 деревьев в 00:10–00:11 (через 40–41 мин)" in msg
+    assert "Коровы" in msg and "00:25" in msg and "01:00" in msg
+    assert all(x not in msg for x in ("До тишины","После первого часа","Не подтверждено","Отключено"))
+    assert not job.pending_quiet_preview({**row,"quiet_preview_at":start},now)
+    assert not job.pending_quiet_preview(row,start)
+    assert job.quiet_preview_check(row,now-timedelta(minutes=1),now+timedelta(minutes=4))==now
+    # Short quiet duration excludes resources that mature after silence ends.
+    short=prefs.next_quiet_window(now,300,0,20)
+    assert short and [r["name"] for r in job.quiet_preview_rows(timers,set(row["categories"]),*short)]==["Wood"]
+    assert prefs.next_quiet_window(now,300,None,None) is None
+
+@pytest.mark.asyncio
+async def test_quiet_preview_even_strict_mode_once_and_normal_state_untouched(monkeypatch):
+    captured=datetime(2026,12,28,18,30,tzinfo=timezone.utc)
+    start=captured+timedelta(minutes=30)
+    at=int((start+timedelta(minutes=10)).timestamp()*1000)
+    rows=[timer(group="mining",name="Wood",label="Древесина",count=8,at=at)]
+    monkeypatch.setattr(job,"project",AsyncMock(return_value=rows))
+    conn=MagicMock(fetchval=AsyncMock(return_value=1),execute=AsyncMock())
+    bot=MagicMock(send_message=AsyncMock())
+    old={"previous":4}
+    row=record(categories=["mining"],quiet_start=0,quiet_end=480,fast_mode=False,
+               captured_at=captured,last_snapshot_at=captured,notified=old)
+    await job.handle_row(conn,bot,row,captured,1)
+    bot.send_message.assert_awaited_once()
+    assert "Скоро тихие часы!" in bot.send_message.await_args.args[1]
+    assert "00:10" in bot.send_message.await_args.args[1]
+    reservations=[c.args for c in conn.fetchval.await_args_list if "quiet_preview_at" in c.args[0]]
+    assert len(reservations)==1 and reservations[0][3]==start
+    assert not any("SET notified" in c.args[0] for c in conn.fetchval.await_args_list)
+    await job.handle_row(conn,bot,{**row,"quiet_preview_at":start},captured+timedelta(seconds=30),1)
+    assert bot.send_message.await_count==1
+    # Starting quiet hours never sends a preview (even if it was missed).
+    await job.handle_row(conn,bot,row,start,1)
+    assert bot.send_message.await_count==1
+    assert old=={"previous":4}
+
+@pytest.mark.asyncio
+async def test_quiet_preview_refuses_stale_and_retries_definite_rejection(monkeypatch):
+    from aiogram.methods import SendMessage
+    now=datetime(2026,12,28,18,30,tzinfo=timezone.utc)
+    start=now+timedelta(minutes=30)
+    conn=MagicMock(fetchval=AsyncMock(return_value=1),execute=AsyncMock())
+    bot=MagicMock(send_message=AsyncMock())
+    stale=record(categories=["mining"],quiet_start=0,quiet_end=480,fast_mode=True,captured_at=now-timedelta(minutes=6))
+    monkeypatch.setattr(job,"project",AsyncMock(side_effect=AssertionError("stale preview")))
+    await job.handle_row(conn,bot,stale,now,1)
+    bot.send_message.assert_not_awaited()
+    row=record(categories=["mining"],quiet_start=0,quiet_end=480,fast_mode=True,captured_at=now)
+    rows=[timer(group="mining",name="Wood",label="Древесина",count=8,at=int((start+timedelta(minutes=10)).timestamp()*1000))]
+    monkeypatch.setattr(job,"project",AsyncMock(return_value=rows))
+    bad=job.TelegramBadRequest(method=SendMessage(chat_id=1,text="x"),message="Rejected")
+    bot.send_message=AsyncMock(side_effect=bad)
+    await job.handle_row(conn,bot,row,now,1)
+    bot.send_message.assert_awaited_once()
+    assert any("SET quiet_preview_at=$3" in c.args[0] and c.args[3] is None for c in conn.execute.await_args_list)
