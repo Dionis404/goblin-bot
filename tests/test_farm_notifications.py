@@ -429,3 +429,23 @@ async def test_notification_plain_fallback_has_no_buttons(monkeypatch):
         assert sent.kwargs.get("reply_markup") is None
         assert "https://" not in sent.args[1] and "проверено" not in sent.args[1]
     assert bot.send_message.await_args.kwargs["parse_mode"] is None
+
+def test_pet_petting_digest_summarizes_new_pets_without_names():
+    timers=[timer(group="animals",name=name,label=name,facility="Pet House",
+                   action="Погладить питомца",count=1,quantity=None,quantityType=None,
+                   approx=False,at=MS+1000) for name in ("Barkley","Mudhorn","Peanuts","Pippin","Roan")]
+    events,_=job.get_events(timers,{"pets"},NOW,forecast_at=NOW+timedelta(seconds=2))
+    new,state=job.new_events(events,{})
+    assert len(state)==5
+    assert job.notification_plain(62559,new,NOW,300)=="🐾 Питомцы ждут ласки!\n\nПохоже, пора погладить 5 питомцев."
+    assert job.new_events(events,state)[0]==[]
+    timers[0]["at"]=MS-1000
+    events,_=job.get_events(timers,{"pets"},NOW,forecast_at=NOW+timedelta(seconds=2))
+    new,_=job.new_events(events,{})
+    text=job.notification_plain(62559,new,NOW,300)
+    assert "Пора погладить 1 питомца." in text and "Похоже, пора погладить ещё 4 питомцев." in text
+    assert all(t["name"] not in text for t in timers)
+    # Different actions remain visible, rather than disappearing into petting.
+    other={**new[0],"action":"Нужно лечение","label":"A","count":1}
+    text=job.notification_plain(62559,[*new,other],NOW,300)
+    assert "Нужно вылечить" in text and "Пора погладить 1 питомца." in text

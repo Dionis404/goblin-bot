@@ -393,6 +393,26 @@ def notification_text(farm_id, rows, captured, offset, *, plain=False):
         values=grouped.get(category)
         if not values:continue
         heading=HEADLINES.get(category,title) if single else title
+        # Petting is one action for every pet, including NFT pets. The
+        # notification counts newly ready pets, while the actual event keys
+        # (and deduplication) still keep the individual game objects.
+        petting=[]
+        if category=="pets":
+            petting=[r for r in values if r["action"] in ("Погладить питомца","Можно погладить")]
+            values=[r for r in values if r["action"] not in ("Погладить питомца","Можно погладить")]
+        pet_lines=[]
+        if petting:
+            confirmed=sum(r["count"] for r in petting if not _uncertain_ready(r))
+            estimated=sum(r["count"] for r in petting if _uncertain_ready(r))
+            forms=("питомца","питомцев","питомцев")
+            if confirmed:
+                pet_lines.append("Пора погладить "+plural_count(confirmed,forms)+".")
+            if estimated:
+                pet_lines.append("Похоже, пора погладить "+("ещё " if confirmed else "")+plural_count(estimated,forms)+".")
+            if not values:
+                heading="🐾 Питомцы ждут ласки!" if single else title
+                sections.append((bold(escape(heading))+("\n" if single else ""),[escape(line) for line in pet_lines]))
+                continue
         intro=""
         if single:
             if all_uncertain:
@@ -415,7 +435,7 @@ def notification_text(farm_id, rows, captured, offset, *, plain=False):
                 prev["quantity"]=prev["quantity"]+item["quantity"] if prev["quantity"] is not None and item["quantity"] is not None else None
                 if category=="deliveries":prev["profit"]+=item["profit"]
             else:combined[key]=dict(item)
-        lines=[]
+        lines=["• "+escape(line) for line in pet_lines]
         for item in combined.values():
             prefix="Возможно: " if _uncertain_ready(item) and not all_uncertain else ""
             lines.append("• "+escape(prefix+_notification_line(item,captured,offset)))
