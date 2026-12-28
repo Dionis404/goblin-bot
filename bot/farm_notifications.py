@@ -21,17 +21,19 @@ def settings_view(row):
     quiet = ("выключены" if row["quiet_start"] is None else
              f"{prefs.format_time(row['quiet_start'])}–{prefs.format_time(row['quiet_end'])} (UTC{prefs.format_offset(row['utc_offset'])})")
     text = (
-        "🌻 <b>Уведомления фермы</b>\n\n"
-        f"Уведомления: <b>{'включена' if enabled else 'выключена'}</b>\n"
-        f"Режим: {'По таймеру + проверка' if row.get('fast_mode',True) else 'Только подтверждённое'}\n"
-        f"Механики: {len(categories)} из {len(prefs.CATEGORIES)}\n"
+        "🌻 <b>Твои уведомления</b>\n\n"
+        f"Уведомления: <b>{'включены' if enabled else 'выключены'}</b>\n"
+        f"Режим: {'Быстрые напоминания' if row.get('fast_mode',True) else 'Только после проверки'}\n"
+        f"Выбрано событий: {len(categories)} из {len(prefs.CATEGORIES)}\n"
         f"Тихие часы: {quiet}\n"
         f"Часовой пояс: UTC{prefs.format_offset(row['utc_offset'])}\n\n"
-        "Бот проверяет данные фермы и объединяет готовые ресурсы и доступные действия "
-        "в одно сообщение. Не присылает одно и то же при каждой проверке. "
-        "В быстром режиме бот рассчитывает готовность по таймеру и при активных таймерах запрашивает новый снимок до одного раза за 2 минуты. Расчётные уведомления помечены. В режиме подтверждения проверка от 5 минут, при нагрузке дольше. "
-        "Если успеть собрать между снимками, уведомления может не быть.\n\n"
-        "Доставки: только доступные заказы с положительной денежной оценкой по медиане цен за 7 дней.\n\nВыбери механики ниже. Тихие часы: <code>/farm_quiet 00:00 08:00 +05:00</code>."
+        "Подскажу, когда пора собирать урожай, кормить питомцев или забирать готовые ресурсы. "
+        "Соберу новые дела в одно сообщение и не буду повторяться.\n\n"
+        "⚡ <b>Быстрые напоминания</b> приходят по таймеру. Активную ферму проверяю до раза в 2 минуты; "
+        "если уже успел собрать, просто пропусти напоминание. В обычном режиме жду подтверждения (обычно от 5 минут). "
+        "Если посадить и собрать между проверками, могу не заметить сбор.\n\n"
+        "📜 Напишу только про выгодные доставки. Прибыль оцениваю по медиане цен за 7 дней.\n\n"
+        "Выбери, о чём напоминать. Чтобы менять тихие часы, открой кабинет или используй <code>/farm_quiet 00:00 08:00 +05:00</code>."
     )
     def button(label, value):
         return InlineKeyboardButton(text=label, callback_data="farm_notify:"+value)
@@ -40,7 +42,7 @@ def settings_view(row):
     rows = [[button("🔕 Выключить" if enabled else "🔔 Включить", "off" if enabled else "on")]]
     if config.MINIAPP_URL and config.MINIAPP_API_ENABLED:
         rows.insert(0,[InlineKeyboardButton(text="🌻 Настройки в личном кабинете",web_app=WebAppInfo(url=config.MINIAPP_URL+("&" if "?" in config.MINIAPP_URL else "?")+"tab=notify"))])
-    rows.append([button("⚡ По таймеру" if not row.get("fast_mode",True) else "✓ По таймеру", "fast" if not row.get("fast_mode",True) else "strict")])
+    rows.append([button("⚡ Включить быстрые напоминания" if not row.get("fast_mode",True) else "✓ Быстрые напоминания", "fast" if not row.get("fast_mode",True) else "strict")])
     rows.extend([choices[i:i+2] for i in range(0,len(choices),2)])
     rows.append([button("Выбрать всё","all"),button("Снять всё","none")])
     rows.append([button("🌙 00:00–08:00", "quiet"),button("Без тихих часов", "loud")])

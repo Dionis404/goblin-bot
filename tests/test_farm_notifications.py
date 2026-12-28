@@ -369,3 +369,41 @@ async def test_real_weather_bundles_and_weather_link():
     assert "Солнечный дождь" in job.notification_text(62559,new,NOW,300)
     assert "codex/pogoda-v-sunflower-land" in job.notification_text(62559,new,NOW,300)
     assert job.new_events(events,state)[0]==[]
+
+def test_friendly_copy_for_all_30_categories():
+    assert set(job.HEADLINES)==set(prefs.CATEGORIES)
+    base={"category":"crops","name":"Pepper","label":"Перец","action":"","count":44,
+          "quantity":88.2,"quantityType":"expected","approx":True,"predicted":False}
+    rows=[{**base,"category":c,"label":"Тест <&> "+c,"action":"Можно собрать"}
+          for c in prefs.CATEGORIES if c!="deliveries"]
+    rows.append({**base,"category":"deliveries","label":"Victoria","profit":.0000001,
+                 "requirements":"10 Wood"})
+    for row in rows:
+        rendered=job.notification_text(62559,[row],NOW,300)
+        assert len(rendered)<1000 and "объектов" not in rendered and "Данные" not in rendered
+        assert "<&>" not in rendered
+        assert "codex/farms?id=62559" in rendered
+    harvest=job.notification_text(62559,[base],NOW,300)
+    assert "Пора за урожаем" in harvest and "44 грядки" in harvest and "≈ 88,2 шт." in harvest
+    assert "меньше 0,000001 FLOWER" in job.notification_text(62559,[rows[-1]],NOW,300)
+    forecast=job.notification_text(62559,[{**base,"predicted":True}],NOW,300)
+    assert "Похоже" in forecast and "по таймеру" in forecast and "с последней проверки" in forecast
+    partial=job.notification_text(62559,[{**base,"count":3,"quantity":None}],NOW,300)
+    assert "3 грядки" in partial and "шт." not in partial
+    assert "Пора" in job.notification_text(62559,[{**base,"category":"fruit","label":"Яблоко","action":"Пересадить","quantity":None}],NOW,300)
+
+def test_weather_local_time_and_safe_digest_length():
+    base={"category":"weather","label":"Солнечный дождь","action":"Начнётся в ближайшие 2 часа",
+          "detail":"Скорость роста грядок ×2 · до 01-01 02:00 UTC","count":1,
+          "quantity":None,"quantityType":None,"approx":False,"predicted":False}
+    now=datetime(2026,12,31,23,0,tzinfo=timezone.utc)
+    text=job.notification_text(62559,[base],now,300)
+    assert "скоро начнётся" in text and "01.01, 07:00" in text
+    assert "UTC" not in text and "codex/pogoda-v-sunflower-land" in text
+    crops=[{**base,"category":"crops","label":str(i)+"<>&"*30,"action":"","count":11,
+            "quantity":123,"quantityType":"exact"} for i in range(120)]
+    text=job.notification_text(62559,crops,NOW,300)
+    assert len(text)<=3500 and text.count("<b>")==text.count("</b>")
+    assert text.count("<a href=")==text.count("</a>") and "И ещё несколько дел" in text
+    assert "codex/farms?id=62559" in text
+    assert len(job.notification_plain(62559,crops,NOW,300))<4096

@@ -151,7 +151,7 @@ def get_events(timers, categories, captured, forecast_at=None, wall_at=None):
             previous["predicted"] = previous["predicted"] or predicted
             if category=="deliveries": previous["profit"]+=row["profit"]
         else:
-            events[key] = {"category":category,"label":fields[2] or fields[1],"action":fields[3],
+            events[key] = {"category":category,"name":fields[1],"label":fields[2] or fields[1],"action":fields[3],"facility":fields[4],
                            "count":int(count),"quantity":quantity,"quantityType":row.get("quantityType"),
                            "approx":bool(row.get("approx")),"predicted":predicted,"profit":row.get("profit") if category=="deliveries" else None,"requirements":row.get("requirements") if category=="deliveries" else None,"detail":row.get("detail") if routine else None}
     return events,next_at
@@ -178,78 +178,227 @@ def _num(value):
     return f"{value:,.3f}".rstrip("0").rstrip(".").replace(","," ").replace(".",",")
 
 
+# User-facing copy is separate from timer/dedup rules. Keep the game names,
+# count/quantity distinction and all estimates; never turn a forecast into a fact.
+HEADLINES = {
+    "crops":"🌻 Пора за урожаем!", "fruit":"🍎 Загляни во фруктовый сад!",
+    "greenhouse":"🌱 Теплица ждёт тебя", "mining":"⛏ Ресурсы снова доступны",
+    "salt":"🧂 Пора собирать соль", "honey":"🍯 Есть готовый мёд!",
+    "animals":"🐄 Животные ждут внимания", "pets":"🐾 Питомцам пора уделить внимание",
+    "flowers":"🌷 Пора собирать цветы!", "cooking":"🍳 На кухне что-то готово",
+    "compost":"🪱 Компост готов к сбору", "machine":"🚜 Урожай Crop Machine готов",
+    "craft":"🛠 Крафт завершён", "ferment":"🫙 Пора заглянуть в Aging Shed",
+    "traps":"🦀 Проверь ловушки!", "cave":"🍄 Есть дела в пещере",
+    "obsidian":"💎 Обсидиан ждёт сбора", "power":"⚡ Способности снова доступны",
+    "deliveries":"📜 Выгодные доставки", "other":"🎁 Загляни за наградами",
+    "daily":"🎁 Твой ежедневный сундук", "restock":"📦 Бесплатное пополнение магазина",
+    "pet_food":"🐾 Питомцы ждут тебя!", "pet_fetch":"🐾 Добыча с питомцами",
+    "merchant":"🍄 Торговец уже на месте!", "chores":"📜 Можно забрать награды за задания",
+    "bounties":"📜 Есть что сдать по баунти", "fishing":"🎣 Ещё можно порыбачить",
+    "digging":"🏖 Пора на раскопки", "weather":"🌦 Погода на ферме",
+}
+COUNT_WORDS = {
+    "crops":("грядка","грядки","грядок"), "fruit":("участок","участка","участков"),
+    "greenhouse":("горшок","горшка","горшков"), "salt":("участок","участка","участков"),
+    "mining":("точка добычи","точки добычи","точек добычи"), "honey":("улей","улья","ульев"),
+    "animals":("животное","животных","животных"), "pets":("питомец","питомца","питомцев"),
+    "flowers":("клумба","клумбы","клумб"), "cooking":("блюдо","блюда","блюд"),
+    "compost":("компостер","компостера","компостеров"), "machine":("партия","партии","партий"),
+    "craft":("задание","задания","заданий"), "ferment":("партия","партии","партий"),
+    "traps":("ловушка","ловушки","ловушек"), "cave":("замес","замеса","замесов"),
+    "obsidian":("лавовая яма","лавовые ямы","лавовых ям"), "power":("способность","способности","способностей"),
+}
+ACTION_COPY = {
+    "Пересадить":"Пора пересадить", "Нужно лечение":"Нужно вылечить",
+    "Проснутся / нужны корм и опыт":"Пора проверить корм и опыт",
+    "Можно погладить":"Можно погладить", "Погладить питомца":"Пора погладить",
+    "Собрать продукцию":"Можно собрать", "Заряды для сбора":"Можно собрать",
+    "Кулдаун способности":"Можно снова использовать", "Собрать":"Можно собрать",
+    "Собрать урожай":"Можно собрать", "Собрать обсидиан":"Можно собрать",
+    "Собрать ловушку":"Можно забрать улов", "Готовка":"Блюдо готово",
+    "Переработка":"Можно забрать", "Крафт":"Можно забрать",
+    "Ферментация / специи":"Можно забрать", "Выдержка рыбы":"Можно забрать рыбу",
+    "Раскопать":"Можно раскопать", "Завершить строительство":"Можно завершить расширение",
+    "Открыть сундук":"Можно открыть сундук", "Дневная награда":"Можно забрать награду",
+    "Полный улей":"Можно собрать мёд",
+}
+
+def plural_count(count, forms):
+    form=forms[2] if 11<=count%100<=14 else forms[0] if count%10==1 else forms[1] if 2<=count%10<=4 else forms[2]
+    return f"{count} {form}"
+
+
+def readable_amount(value, precision=3):
+    if 0<value<10**(-precision):
+        return "меньше "+("0,"+"0"*(precision-1)+"1")
+    return f"{value:,.{precision}f}".rstrip("0").rstrip(".").replace(","," ").replace(".",",")
+
+
+def _count_caption(row):
+    category=row["category"]
+    count=row["count"]
+    if category=="mining" and row.get("name")=="Wood":
+        return plural_count(count,("дерево","дерева","деревьев"))
+    if category=="animals":
+        words={"henHouse":("курица","курицы","кур"),"barn":("животное","животных","животных"),"pigpen":("свинья","свиньи","свиней")}.get(row.get("facility"))
+        if words:return plural_count(count,words)
+    if category=="cave" and row.get("action")=="Завершить строительство":
+        return ""
+    if category=="power" and count==1:
+        return ""
+    return plural_count(count,COUNT_WORDS[category]) if category in COUNT_WORDS else (f"×{count}" if count>1 else "")
+
+
+def _routine_line(item, captured, offset):
+    label=item["label"][:100]
+    action=item["action"][:100]
+    detail=(item.get("detail") or "")[:220]
+    cat=item["category"]
+    if cat=="daily":return "Забери сегодняшний сундук с наградой!"
+    if cat=="restock":return "Можно бесплатно пополнить семена и инструменты в магазине."
+    if cat=="pet_food" and action=="Можно покормить":
+        return f"{label} ждёт вкусняшку"+(f": {detail}" if detail else ".")
+    if cat=="pet_food" and action=="Требует внимания":
+        return f"{label} ждёт твоей заботы. Сначала нужно взбодрить питомца."
+    if cat=="pet_fetch":
+        return f"{label}: можно отправить за ресурсами"+(f" ({detail})" if detail else ".")
+    if cat=="merchant":
+        return "Торговец в пещере открыт."+(f" {detail.replace('Доступно предложений:', 'Предложений:')}" if detail else "")
+    if cat=="chores":
+        return f"{label}: {action.lower()}"+(f". {detail}" if detail else ".")
+    if cat=="bounties":
+        return "Есть ресурсы для сдачи"+(f": {detail.replace(' · оцени расходы отдельно', '. Проверь, выгодно ли сдавать.')}" if detail else ".")
+    if cat=="digging":
+        return "Ещё можно покопать: "+plural_count(item["count"],("попытка","попытки","попыток"))+"."
+    if cat=="fishing":
+        return f"Осталось {plural_count(item['count'],('попытка','попытки','попыток'))} на сегодня. Проверь удочку и наживку."
+    if cat=="weather":
+        detail=detail.replace("Восстановление ресурсов и производство мёда ×0,5 без защиты","Без защиты ресурсы и мёд восстанавливаются вдвое медленнее").replace("Урожай культур ×0,5 без защиты","Без защиты соберёшь вдвое меньше урожая").replace("Скорость роста грядок ×","Грядки растут быстрее: ×").replace(" · Нужна защита: ",". Пригодится ").replace(" · Защита действует",". Твоя ферма под защитой")
+        # The source provides event end in UTC without a year. Localize the
+        # nearest date to the snapshot (including Dec 31 / Jan 1 rollover).
+        import re
+        m=re.search(r" · до (\d{2})-(\d{2}) (\d{2}):(\d{2}) UTC$",detail)
+        if m:
+            month,day,hour,minute=map(int,m.groups())
+            candidates=[]
+            for year in (captured.year-1,captured.year,captured.year+1):
+                try:candidates.append(datetime(year,month,day,hour,minute,tzinfo=timezone.utc))
+                except ValueError:pass
+            if candidates:
+                end=min(candidates,key=lambda d:abs((d-captured).total_seconds())).astimezone(timezone(timedelta(minutes=offset)))
+                detail=detail[:m.start()]+f". До {end.strftime('%d.%m, %H:%M')} по твоему времени."
+        if action=="Начнётся в ближайшие 2 часа":
+            return f"{label}: событие скоро начнётся! {detail}".strip()
+        if action=="Событие действует":
+            return f"Сейчас на ферме: {label}. {detail}".strip()
+    return f"{label}: {action}"+(f". {detail}" if detail else "")
+
+
+def _notification_line(row,captured,offset):
+    cat=row["category"]
+    if cat=="deliveries":
+        gain=readable_amount(row["profit"],6)
+        requirements=(row.get("requirements") or "")[:180]
+        display=f"{row['label'][:100]}: +{gain} FLOWER прибыли" if not gain.startswith("меньше") else f"{row['label'][:100]}: прибыль {gain} FLOWER"
+        return display+(f"\n    Понадобится: {requirements}" if requirements else "")
+    if cat in prefs.ROUTINE_CATEGORIES:
+        return _routine_line(row,captured,offset)
+    label=row["label"][:100]
+    raw_action=row["action"][:100]
+    action=ACTION_COPY.get(raw_action,raw_action)
+    # For easy harvests the heading already explains the action, no boilerplate.
+    if cat in {"crops","fruit","greenhouse","mining","salt","honey","flowers"} and raw_action not in ("Пересадить",):
+        action=""
+    if cat=="animals" and raw_action=="Собрать продукцию":
+        action="Можно собрать"
+    q=row["quantity"]
+    quantity_type=row["quantityType"]
+    pieces=[]
+    if action:pieces.append(action)
+    caption=_count_caption(row)
+    if caption:pieces.append(caption)
+    if q is not None and quantity_type in ("exact","expected","base","charges","tiles"):
+        qualifier={"expected":"≈ ","base":"базово: ","charges":"","tiles":"","exact":""}[quantity_type]
+        if quantity_type=="charges":
+            unit=" "+plural_count(int(q),("заряд","заряда","зарядов")).split(" ",1)[1] if q==int(q) else " заряда"
+        elif quantity_type=="tiles":
+            unit=" "+plural_count(int(q),("клетка","клетки","клеток")).split(" ",1)[1] if q==int(q) else " клетки"
+        else:unit=" шт."
+        pieces.append(qualifier+readable_amount(q)+unit)
+    text=label+(": "+", ".join(pieces) if pieces else "")
+    if row.get("predicted"):text+=" ⏳ по таймеру"
+    return text
+
+
 def notification_text(farm_id, rows, captured, offset):
-    """One bounded summary; link to the full live farm dashboard."""
+    """Readable, bounded HTML digest. Forecasts are never presented as confirmed."""
     grouped=defaultdict(list)
     for row in rows:
         grouped[row["category"]].append(row)
     tz=timezone(timedelta(minutes=offset))
-    stamp=captured.astimezone(tz).strftime("%d.%m %H:%M")
-    headline="По таймерам пора собирать" if all(r.get("predicted") for r in rows) else "На ферме есть готовые дела"
-    head=f"🌻 <b>{headline}</b>\nФерма #{farm_id} · Данные {stamp} (UTC{prefs.format_offset(offset)})\n"
-    body=[]
-    any_approx=False
+    stamp=captured.astimezone(tz).strftime("%d.%m в %H:%M")
     site = 'https://sfl.goblincodex.fun' if config.FARM_FEATURE_PUBLIC else 'https://dev.goblincodex.fun'
+    forecast=any(r.get("predicted") for r in rows)
+    all_forecast=bool(rows) and all(r.get("predicted") for r in rows)
+    approximate=any(r.get("approx") for r in rows if r["category"]!="deliveries")
+    single=len(grouped)==1 and not all_forecast
+    head="" if single else ("⏳ <b>Похоже, пора заглянуть на ферму!</b>" if all_forecast else "🌻 <b>На ферме появились новые дела!</b>")
+    sections=[]
     for category,title in prefs.CATEGORIES.items():
         values=grouped.get(category)
-        if not values: continue
+        if not values:continue
         topic=CATEGORY_TOPIC.get(category)
-        heading=(f'<a href="{site}/codex/pogoda-v-sunflower-land">{html.escape(title)}</a>' if category=="weather" else f'<a href="{site}/codex?tab=mechanics&amp;ref={topic}&amp;farm={farm_id}">{html.escape(title)}</a>') if topic else html.escape(title)
-        body.append("\n<b>"+heading+"</b>")
-        # Identical labels/actions from several times can be summarized together.
+        heading=HEADLINES.get(category,title) if single else title
+        link=f"{site}/codex/pogoda-v-sunflower-land" if category=="weather" else f"{site}/codex?tab=mechanics&amp;ref={topic}&amp;farm={farm_id}"
+        heading=f'<a href="{link}">{html.escape(heading)}</a>' if topic else html.escape(heading)
         combined={}
         for item in values:
-            key=(item["label"],item["action"],item["quantityType"],item["approx"],item.get("requirements"),bool(item.get("predicted")),item.get("detail"))
+            key=(item["label"],item["action"],item.get("facility"),item["quantityType"],item["approx"],item.get("requirements"),bool(item.get("predicted")),item.get("detail"))
             prev=combined.get(key)
             if prev:
                 prev["count"]+=item["count"]
                 prev["quantity"]=prev["quantity"]+item["quantity"] if prev["quantity"] is not None and item["quantity"] is not None else None
-                if category=="deliveries": prev["profit"]+=item["profit"]
-            else:
-                combined[key]=dict(item)
-        for item in combined.values():
-            label=html.escape(item["label"][:100])
-            if category=="deliveries":
-                details=html.escape((item.get("requirements") or "")[:180])
-                line=f"• {label} · +{_num(item['profit'])} FLOWER"
-                if details:line+=f" · {details}"
-                body.append(line)
-                continue
-            if category in prefs.ROUTINE_CATEGORIES:
-                detail=html.escape((item.get("detail") or "")[:220])
-                line=f"• {label} · {html.escape(item['action'][:100])}"
-                if detail:line+=f" · {detail}"
-                body.append(line)
-                continue
-            action=html.escape(item["action"][:100])
-            count=item['count']
-            unit='объектов' if 11<=count%100<=14 else 'объект' if count%10==1 else 'объекта' if 2<=count%10<=4 else 'объектов'
-            line=f"• {label}"
-            if count>1 or not action: line+=f" · {count} {unit}"
-            if action: line+=f" · {action}"
-            q=item["quantity"]
-            if q is not None and item["quantityType"] in ("exact","expected","base","charges","tiles"):
-                qualifier={"expected":"≈ ","base":"база ","charges":"","tiles":"","exact":""}[item["quantityType"]]
-                unit={"charges":"зарядов","tiles":"клеток"}.get(item["quantityType"],"шт.")
-                line+=f" · {qualifier}{_num(q)} {unit}"
-            if item.get("predicted"):line+=" · по таймеру"
-            if item["approx"]: any_approx=True
-            body.append(line)
-    tail=("\n\nВремя некоторых механик расчётное." if any_approx else "")+f'\n<a href="{site}/codex/farms?id={farm_id}">Открыть ферму на сайте</a>'
-    if any(r.get("predicted") for r in rows):
-        tail="\n\nПо таймеру — готовность рассчитана по последнему снимку, свежим сбором не подтверждена."+tail
-    if grouped.get("deliveries"):
-        tail=f'\nОценка доставок: медиана цен за 7 дней, монеты в эквиваленте FLOWER.\n<a href="{site}/codex?tab=mechanics&amp;ref=operations&amp;farm={farm_id}">Посмотреть заказы</a>'+tail
-    # Telegram counts length after HTML processing; conservative raw size limit.
+                if category=="deliveries":prev["profit"]+=item["profit"]
+            else:combined[key]=dict(item)
+        sections.append(("<b>"+heading+"</b>",["• "+html.escape(_notification_line(item,captured,offset)) for item in combined.values()]))
+    foot=[]
+    if forecast:foot.append("⏳ По таймеру: расчёт с последней проверки. Если уже собрал, пропусти.")
+    elif approximate:foot.append("Время готовности примерное. Загляни в игру.")
+    if grouped.get("deliveries"):foot.append("Прибыль примерная, по ценам за 7 дней.")
+    foot.append(f"<i>Ферма #{farm_id} · проверено {stamp}</i>")
+    foot.append(f'<a href="{site}/codex/farms?id={farm_id}">Посмотреть, что ещё готово</a>')
+    tail="\n\n"+"\n".join(foot)
     text=head
     truncated=False
-    for line in body:
-        if len(text)+len(line)+len(tail)+60>3500:
-            truncated=True
-            break
-        text+="\n"+line
-    if truncated: text+="\n… Остальные позиции на странице фермы."
+    for heading,lines in sections:
+        block=("\n\n" if text else "")+heading
+        # Don't leave a dangling section heading when the digest is truncated.
+        if len(text)+len(block)+1+len(lines[0])+len(tail)+75>3500:
+            truncated=True;break
+        text+=block
+        for line in lines:
+            if len(text)+1+len(line)+len(tail)+75>3500:
+                truncated=True;break
+            text+="\n"+line
+        if truncated:break
+    if truncated:text+="\n\nИ ещё несколько дел. Посмотри на странице фермы."
     return text+tail
+
+
+def notification_plain(farm_id, rows, captured, offset):
+    """Same friendly action lines after a definite HTML rejection, no markup."""
+    lines=["🌻 На ферме появились новые дела!",""]
+    for row in rows:
+        line="• "+_notification_line(row,captured,offset)
+        if len("\n".join(lines))+len(line)>3100:
+            lines.append("И ещё несколько дел. Посмотри в кабинете.");break
+        lines.append(line)
+    if any(r.get("predicted") for r in rows):
+        lines.append("⏳ По моим расчётам уже пора; если ты успел собрать, пропусти.")
+    if any(r["category"]=="deliveries" for r in rows):lines.append("Прибыль примерная, по ценам за 7 дней.")
+    site = "https://sfl.goblincodex.fun" if config.FARM_FEATURE_PUBLIC else "https://dev.goblincodex.fun"
+    lines.append(f"Ферма #{farm_id}: {site}/codex/farms?id={farm_id}")
+    return "\n".join(lines)
 
 
 def profitable_delivery_rows(payload,captured):
@@ -495,10 +644,7 @@ async def handle_row(conn,bot,row,now,request_budget):
             try:
                 # A definite server rejection is safe to retry once; no retry
                 # on uncertain timeouts. Avoid untrusted markup or long payload.
-                counts=defaultdict(int)
-                for item in new:counts[item["category"]]+=item["count"]
-                plain="На ферме есть готовые дела:\n"+"\n".join(f"{prefs.CATEGORIES[k]}: {v}" for k,v in counts.items())
-                if any(r.get("predicted") for r in new):plain+="\nЧасть готовности рассчитана по таймерам последнего снимка."
+                plain=notification_plain(row["farm_id"],new,captured,row["utc_offset"])
                 await bot.send_message(row["telegram_id"],plain,parse_mode=None,
                     reply_markup=InlineKeyboardMarkup(inline_keyboard=keyboard),disable_web_page_preview=True)
             except TelegramRetryAfter as exc:
