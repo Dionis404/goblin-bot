@@ -4,6 +4,7 @@ import logging
 
 import aiohttp
 from shared import config
+from shared.sfl_api_budget import bot_budget
 
 log = logging.getLogger(__name__)
 
@@ -42,7 +43,8 @@ async def fetch_farm(farm_id: int) -> dict:
     if proxy:
         if proxy.startswith("socks"):
             from aiohttp_socks import ProxyConnector
-            connector = ProxyConnector.from_url(proxy)
+            # Construct a fresh SOCKS connector for each retry; the previous
+            # ClientSession owns and closes its connector.
         else:
             request_kwargs["proxy"] = proxy
 
@@ -57,7 +59,9 @@ async def fetch_farm(farm_id: int) -> dict:
     data = None
     for attempt in range(1, config.API_MAX_RETRIES + 1):
         # Глобальный троттл: не чаще заданного числа запросов/сек на весь бот
-        async with api_limiter:
+        async with api_limiter, bot_budget("farm_single") as meter:
+            if proxy and proxy.startswith("socks"):
+                connector=ProxyConnector.from_url(proxy)
             async with aiohttp.ClientSession(connector=connector) as session:
                 async with session.get(
                     url,
@@ -65,6 +69,7 @@ async def fetch_farm(farm_id: int) -> dict:
                     timeout=aiohttp.ClientTimeout(total=15),
                     **request_kwargs,
                 ) as resp:
+                    meter.result(resp.status,resp.headers.get("Retry-After"))
                     if resp.status == 404:
                         raise FarmNotFound(f"Ферма {farm_id} не найдена")
                     if resp.status == 429:

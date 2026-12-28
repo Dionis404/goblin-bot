@@ -720,3 +720,101 @@ async def test_quiet_preview_refuses_stale_and_retries_definite_rejection(monkey
     await job.handle_row(conn,bot,row,now,1)
     bot.send_message.assert_awaited_once()
     assert any("SET quiet_preview_at=$3" in c.args[0] and c.args[3] is None for c in conn.execute.await_args_list)
+
+
+def test_scaled_idle_active_urgent_and_pressure():
+    captured=NOW
+    now=NOW+timedelta(minutes=6)
+    timers=[timer(at=MS+3600000)]
+    row=record(categories=["crops"],farm_activity_hash="same",farm_activity_seen_at=NOW-timedelta(minutes=20))
+    interval,priority,nearest=job.scaled_refresh_policy(row,timers,captured,now,{"crops"},"same")
+    assert (interval,priority)==(job.SCALED_IDLE,0)
+    interval,priority,_=job.scaled_refresh_policy(row,timers,captured,now,{"crops"},"changed")
+    assert (interval,priority)==(job.SCALED_ACTIVE,1)
+    interval,priority,_=job.scaled_refresh_policy(row,timers,captured,now,{"crops"},"changed",queue_pressure=90)
+    assert (interval,priority)==(timedelta(minutes=7),1)
+    imminent=[timer(at=int((now+timedelta(seconds=30)).timestamp()*1000))]
+    interval,priority,_=job.scaled_refresh_policy(row,imminent,captured,now,{"crops"},"same",queue_pressure=150)
+    assert (interval,priority)==(job.FAST_REFRESH,2)
+    due=[timer(at=MS-1000,count=6)]
+    ev,_=job.get_events(due,{"crops"},captured,now,now)
+    row["notified"]={key:6 for key in ev}
+    interval,priority,_=job.scaled_refresh_policy(row,due,captured,now,{"crops"},"same")
+    assert (interval,priority)==(job.SCALED_IDLE,0)
+
+
+@pytest.mark.asyncio
+async def test_admission_limits_parallel_producers_and_promotes_existing():
+    async def insert(sql,*args):
+        return args[0]
+    conn=MagicMock(fetchval=AsyncMock(side_effect=insert),execute=AsyncMock(return_value="UPDATE 0"))
+    admission=job.Admission(390)
+    pairs=await __import__("asyncio").gather(*(admission.enqueue(conn,i,2) for i in range(1,101)))
+    assert sum(pairs)==10
+    assert admission.queue_count==400
+    assert conn.fetchval.await_count==10
+    assert conn.execute.await_count==90
+
+
+@pytest.mark.asyncio
+async def test_scaled_stale_hint_never_sends_and_idle_not_hammered(monkeypatch):
+    captured=NOW-timedelta(minutes=6)
+    distant=[timer(at=MS+3600000)]
+    monkeypatch.setattr(job,"project",AsyncMock(return_value=distant))
+    conn=MagicMock(fetchval=AsyncMock(return_value=1),execute=AsyncMock())
+    bot=MagicMock(send_message=AsyncMock())
+    row=record(categories=["crops"],captured_at=captured,fast_mode=True,
+               farm_activity_seen_at=NOW-timedelta(minutes=20),
+               farm_activity_hash=job.farm_activity_fingerprint(record()["data"],distant))
+    admission=job.Admission(0)
+    assert await job.handle_row(conn,bot,row,NOW,admission)==0
+    bot.send_message.assert_not_awaited()
+    assert not any("INSERT INTO farm_refresh_queue" in c.args[0] for c in conn.fetchval.await_args_list)
+    # A stale snapshot with an upcoming timer queues urgently, but never sends it.
+    monkeypatch.setattr(job,"project_cached",AsyncMock(return_value=[timer(at=MS+30000)]))
+    assert await job.handle_row(conn,bot,row,NOW,admission)==1
+    bot.send_message.assert_not_awaited()
+    assert any("INSERT INTO farm_refresh_queue" in c.args[0] for c in conn.fetchval.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_scaled_preview_honors_quiet_without_projecting(monkeypatch):
+    row=record(quiet_start=0,quiet_end=480,utc_offset=300,fast_mode=True)
+    now=datetime(2026,12,28,19,10,tzinfo=timezone.utc)
+    monkeypatch.setattr(job,"project",AsyncMock(side_effect=AssertionError("quiet")))
+    conn=MagicMock(fetchval=AsyncMock(),execute=AsyncMock())
+    bot=MagicMock(send_message=AsyncMock())
+    assert await job.handle_row(conn,bot,row,now,job.Admission(0))==0
+    assert not conn.fetchval.await_count
+
+
+@pytest.mark.asyncio
+async def test_scaled_worker_drains_300_due_subscribers_in_bounded_parallel_passes(monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+    monkeypatch.setattr(job.config,"SFL_SCALED_NOTIFICATIONS",True)
+    monkeypatch.setattr(job.config,"SFL_SHARED_API_BUDGET",True)
+    pending=list(range(1,301))
+    processed=[]
+    active=0
+    peak=0
+    async def fetch(sql,limit,*args):
+        return [record(telegram_id=i,farm_id=i) for i in pending[:limit]]
+    conn=MagicMock(fetchval=AsyncMock(return_value=1),fetch=AsyncMock(side_effect=fetch),execute=AsyncMock())
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            yield conn
+    async def handle(worker,bot,row,now,budget):
+        nonlocal active,peak
+        assert isinstance(budget,job.Admission)
+        active+=1;peak=max(peak,active)
+        await asyncio.sleep(.001)
+        pending.remove(row["telegram_id"]);processed.append(row["telegram_id"])
+        active-=1
+        return 0
+    monkeypatch.setattr(job.db,"get_pool",AsyncMock(return_value=Pool()))
+    monkeypatch.setattr(job,"handle_row",handle)
+    for _ in range(3):
+        assert await job.run_once(object())
+    assert len(set(processed))==300 and not pending and peak==job.SCALED_CONCURRENCY

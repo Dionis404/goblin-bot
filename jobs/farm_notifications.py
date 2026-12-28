@@ -34,12 +34,20 @@ FORECAST_CATEGORIES = frozenset({"crops","fruit","greenhouse","mining","salt","h
 MAX_REQUESTS_PER_PASS = 1
 MAX_QUEUE = 5
 MAX_SUBSCRIBERS = 20
+SCALED_SUBSCRIBERS = 100
+SCALED_REQUESTS_PER_PASS = 50
+SCALED_QUEUE_MAX = 400
+SCALED_CONCURRENCY = 3
+SCALED_IDLE = timedelta(minutes=10)
+SCALED_ACTIVE = timedelta(minutes=5)
+SCALED_HINT_MAX = timedelta(minutes=25)
 MAX_BATCHES_PER_PASS = 4
 QUIET_PREVIEW_LEAD = timedelta(minutes=30)
 QUIET_PREVIEW_HORIZON = timedelta(hours=1)
 TRUNCATION_NOTICE = "И ещё несколько дел на ферме."
 LOCK = 0x60B12
-PROJECT_CACHE_MAX = 256
+PROJECT_CACHE_MAX = 768
+PROJECT_CACHE_ROWS_MAX = 100_000
 PROJECT_CACHE = OrderedDict()
 
 
@@ -665,7 +673,7 @@ async def project_cached(farm_id,snapshot,captured):
     if hit is None:
         hit=await project(snapshot,captured)
         PROJECT_CACHE[key]=hit
-        while len(PROJECT_CACHE)>PROJECT_CACHE_MAX:PROJECT_CACHE.popitem(last=False)
+        while len(PROJECT_CACHE)>PROJECT_CACHE_MAX or sum(len(v) for v in PROJECT_CACHE.values())>PROJECT_CACHE_ROWS_MAX and len(PROJECT_CACHE)>1:PROJECT_CACHE.popitem(last=False)
     PROJECT_CACHE.move_to_end(key)
     return list(hit)
 
@@ -851,6 +859,68 @@ async def send_quiet_preview(conn,bot,row,rows,start,now):
     return None
 
 
+class Admission:
+    """One bounded admission budget for all due subscribers in a worker pass."""
+    def __init__(self,queue_count):
+        self.remaining=SCALED_REQUESTS_PER_PASS
+        self.queue_count=queue_count
+        self.lock=asyncio.Lock()
+
+    async def enqueue(self,conn,farm_id,priority):
+        async with self.lock:
+            if self.remaining<=0 or self.queue_count>=SCALED_QUEUE_MAX:
+                # Promote an existing request without duplicating it or
+                # shortening the worker's retry/lease. No admission slot used.
+                result=await conn.execute("UPDATE farm_refresh_queue SET priority=GREATEST(priority,$2) WHERE farm_id=$1",farm_id,priority)
+                return result=="UPDATE 1"
+            inserted=await conn.fetchval("""
+                INSERT INTO farm_refresh_queue(farm_id,priority) VALUES($1,$2)
+                ON CONFLICT(farm_id) DO NOTHING RETURNING farm_id
+            """,farm_id,priority)
+            if inserted is not None:
+                self.remaining-=1;self.queue_count+=1
+                return True
+            return (await conn.execute("UPDATE farm_refresh_queue SET priority=GREATEST(priority,$2) WHERE farm_id=$1",farm_id,priority))=="UPDATE 1"
+
+
+def farm_activity_fingerprint(snapshot,timers):
+    farm=snapshot.get("farm",{}) if isinstance(snapshot,dict) else {}
+    activity=farm.get("farmActivity") if isinstance(farm,dict) else None
+    # Stable due times + game counters are activity hints only. In legacy
+    # batch responses actual game-save updatedAt is not available.
+    compact=sorted((str(t.get("group")),str(t.get("name")),str(t.get("facility")),str(t.get("action")),
+                    str(t.get("at")),str(t.get("count"))) for t in timers if isinstance(t,dict))
+    return hashlib.sha256(json.dumps([activity,compact],sort_keys=True,ensure_ascii=False,separators=(",",":"),default=str).encode()).hexdigest()
+
+
+def scaled_refresh_policy(row,timers,captured,now,selected,signature=None,queue_pressure=0):
+    """Old snapshots only schedule requests: never authorize stale notices."""
+    cutoff=int((now+FAST_REFRESH).timestamp()*1000)
+    current=int(now.timestamp()*1000)
+    old=row["notified"] or {}
+    due,nearest=get_events(timers,selected,captured,now,now)
+    # Any newly ready object, or nearby known timer, warrants priority.
+    # An already-announced unchanged ready object does not keep a farm hot.
+    urgent=any(v["count"]>old.get(k,0) if finite(old.get(k,0)) else True for k,v in due.items())
+    captured_ms=int(captured.timestamp()*1000)
+    urgent=urgent or any(isinstance(t,dict) and classify(t) in selected & (FORECAST_CATEGORIES|{"telegram_quest"}) and
+                        finite(t.get("at")) and (current<t["at"]<=cutoff or
+                        (t.get("confirmOnly") and captured_ms<t["at"]<=current)) for t in timers)
+    recently_changed=row.get("farm_activity_seen_at")
+    if signature and signature!=row.get("farm_activity_hash"):
+        recently_changed=captured
+    if urgent:
+        return FAST_REFRESH,2,nearest
+    # Under pressure defer only non-urgent discovery, not near-ready work.
+    active_interval=timedelta(minutes=7 if queue_pressure>=40 else 5)
+    idle_interval=timedelta(minutes=15 if queue_pressure>=40 else 10)
+    if queue_pressure>=120:
+        active_interval=timedelta(minutes=10);idle_interval=timedelta(minutes=20)
+    if recently_changed and now-recently_changed<=SCALED_IDLE:
+        return active_interval,1,nearest
+    return idle_interval,0,nearest
+
+
 async def handle_row(conn,bot,row,now,request_budget):
     if not config.farm_feature_allowed(row["farm_id"],row["telegram_id"]):
         return 0
@@ -860,6 +930,7 @@ async def handle_row(conn,bot,row,now,request_budget):
         await _delay(conn,row,quiet or now+DISCOVER,status="quiet" if quiet else "no_categories")
         return 0
     captured=row["captured_at"]
+    scaled=isinstance(request_budget,Admission)
     fast=bool(config.PILOT_RELEASE and row.get("fast_mode",False))
     quiet_end=last_quiet_end(now,row["utc_offset"],row["quiet_start"],row["quiet_end"])
     before_quiet_end=bool(captured and quiet_end and captured<quiet_end)
@@ -871,7 +942,8 @@ async def handle_row(conn,bot,row,now,request_budget):
     selected=set(row["categories"])
     preview=pending_quiet_preview(row,now)
     preview_open=bool(preview and preview[0]-QUIET_PREVIEW_LEAD<=now<preview[0])
-    timers=await project_cached(row["farm_id"],row["data"],captured) if fresh and (fast or is_new or preview_open) else None
+    hint=bool(scaled and fast and valid and not boundary and now-captured<=SCALED_HINT_MAX)
+    timers=await project_cached(row["farm_id"],row["data"],captured) if (fresh and (fast or is_new or preview_open)) or hint else None
     # Active-window refresh is adaptive: the fast pilot's two-minute floor is
     # only used if a selected timer is ready or approaches within two minutes.
     # Otherwise fall back to normal five-minute discovery. No constant
@@ -879,15 +951,35 @@ async def handle_row(conn,bot,row,now,request_budget):
     soon_ms=int((now+FAST_REFRESH).timestamp()*1000)
     active=bool(timers and any(isinstance(t,dict) and classify(t) in selected & (FORECAST_CATEGORIES|{"telegram_quest"}) and finite(t.get("at")) and 0<=t["at"]<=soon_ms for t in timers))
     interval=FAST_REFRESH if fast and (active or not fresh) else RETRY_REQUEST
+    priority=2 if active else 1
+    planned_nearest=None
+    if scaled and hint and timers is not None:
+        signature=farm_activity_fingerprint(row["data"],timers)
+        interval,priority,planned_nearest=scaled_refresh_policy(row,timers,captured,now,selected,signature,request_budget.queue_count)
+        if fresh and signature!=row.get("farm_activity_hash"):
+            await conn.execute("""
+                UPDATE goblin_farm_notifications SET farm_activity_hash=$3,farm_activity_seen_at=$4
+                WHERE telegram_id=$1 AND revision=$2
+            """,row["telegram_id"],row["revision"],signature,captured)
+    if scaled and preview_open:
+        interval=min(interval,RETRY_REQUEST);priority=max(2,priority)
     should_request=not valid or boundary or now-captured>=interval
     requested=0
     # The pilot uses the SAME shared collector queue and global SFL limiter.
     # A two-minute floor per opted-in farm and queue pressure check prevent
     # starvation. No direct game/API polling and no public cooldown change.
-    if should_request and request_budget>0 and (last is None or now-last>=interval):
-        count=await conn.fetchval("SELECT count(*) FROM farm_refresh_queue")
-        if count<MAX_QUEUE:
-            await conn.execute("INSERT INTO farm_refresh_queue(farm_id) VALUES($1) ON CONFLICT(farm_id) DO NOTHING",row["farm_id"])
+    if scaled and should_request and priority>=2 and last is not None and now-last<interval:
+        await conn.execute("UPDATE farm_refresh_queue SET priority=GREATEST(priority,2) WHERE farm_id=$1",row["farm_id"])
+    if should_request and (last is None or now-last>=interval):
+        accepted=False
+        if scaled:
+            accepted=await request_budget.enqueue(conn,row["farm_id"],max(priority,2 if not valid or boundary else 0))
+        elif request_budget>0:
+            count=await conn.fetchval("SELECT count(*) FROM farm_refresh_queue")
+            if count<MAX_QUEUE:
+                await conn.execute("INSERT INTO farm_refresh_queue(farm_id) VALUES($1) ON CONFLICT(farm_id) DO NOTHING",row["farm_id"])
+                accepted=True
+        if accepted:
             await _delay(conn,row,quiet_preview_check(row,now,now+timedelta(seconds=POLL_SEC*2)),now,status="awaiting_snapshot")
             requested=1
     if fresh and preview_open and timers is not None:
@@ -902,6 +994,9 @@ async def handle_row(conn,bot,row,now,request_budget):
     if not fresh or (not fast and not is_new):
         if not requested:
             wait=now+timedelta(seconds=POLL_SEC*2) if should_request else max(now+timedelta(seconds=POLL_SEC),captured+interval)
+            if scaled and planned_nearest is not None:
+                target=datetime.fromtimestamp(planned_nearest/1000,timezone.utc)-FAST_REFRESH
+                wait=min(wait,max(now+timedelta(seconds=POLL_SEC),target))
             await _delay(conn,row,quiet_preview_check(row,now,wait),status="awaiting_snapshot" if not fresh else "waiting_new_snapshot")
         return requested
     # Reevaluate the last authoritative future timers exactly when they mature;
@@ -935,8 +1030,10 @@ async def handle_row(conn,bot,row,now,request_budget):
     if nearest is not None and fast:
         due=datetime.fromtimestamp(nearest/1000,timezone.utc)
         next_check=min(next_check,max(now+timedelta(seconds=POLL_SEC),due))
-    # Do not let a forecast age out unnoticed. Request again after the interval.
-    next_check=quiet_preview_check(row,now,min(next_check,now+DISCOVER))
+        if scaled and due-now>FAST_REFRESH:
+            next_check=min(next_check,due-FAST_REFRESH)
+    # Known old timers are hints only; a fresh snapshot is still mandatory.
+    next_check=quiet_preview_check(row,now,min(next_check,now+(interval if scaled else DISCOVER)))
     stop=prefs.quiet_until(now+timedelta(seconds=time.monotonic()-start_mono),row["utc_offset"],row["quiet_start"],row["quiet_end"])
     if stop:
         await _delay(conn,row,stop,status="quiet")
@@ -1026,6 +1123,8 @@ async def run_once(bot):
         if not await conn.fetchval("SELECT pg_try_advisory_lock($1)",LOCK):
             return
         try:
+            scaled=config.SFL_SCALED_NOTIFICATIONS and config.SFL_SHARED_API_BUDGET
+            limit=SCALED_SUBSCRIBERS if scaled else MAX_SUBSCRIBERS
             rows=await conn.fetch("""
                 SELECT n.*,f.farm_id,c.data,c.updated_at AS captured_at
                 FROM goblin_farm_notifications n
@@ -1034,15 +1133,29 @@ async def run_once(bot):
                 WHERE n.enabled AND n.next_check_at<=now()
                   AND ($2::boolean OR (f.farm_id=ANY($3::bigint[]) AND f.telegram_id=ANY($4::bigint[])))
                 ORDER BY n.next_check_at,n.telegram_id LIMIT $1
-            """,MAX_SUBSCRIBERS,config.FARM_FEATURE_PUBLIC,list(config.FARM_FEATURE_TEST_IDS),list(config.ADMIN_TELEGRAM_IDS))
-            budget=MAX_REQUESTS_PER_PASS
-            for row in rows:
-                now=datetime.now(timezone.utc)
-                try:
-                    budget-=await handle_row(conn,bot,row,now,budget)
-                except Exception:
-                    log.warning("Farm readiness check failed",exc_info=True)
-                    await _delay(conn,row,now+timedelta(seconds=30),status="error")
+            """,limit,config.FARM_FEATURE_PUBLIC,list(config.FARM_FEATURE_TEST_IDS),list(config.ADMIN_TELEGRAM_IDS))
+            if scaled:
+                budget=Admission(await conn.fetchval("SELECT count(*) FROM farm_refresh_queue"))
+                semaphore=asyncio.Semaphore(SCALED_CONCURRENCY)
+                async def process(row):
+                    async with semaphore, pool.acquire() as worker:
+                        now=datetime.now(timezone.utc)
+                        try:
+                            await handle_row(worker,bot,row,now,budget)
+                        except Exception:
+                            log.warning("Farm readiness check failed",exc_info=True)
+                            await _delay(worker,row,now+timedelta(seconds=30),status="error")
+                await asyncio.gather(*(process(row) for row in rows))
+            else:
+                budget=MAX_REQUESTS_PER_PASS
+                for row in rows:
+                    now=datetime.now(timezone.utc)
+                    try:
+                        budget-=await handle_row(conn,bot,row,now,budget)
+                    except Exception:
+                        log.warning("Farm readiness check failed",exc_info=True)
+                        await _delay(conn,row,now+timedelta(seconds=30),status="error")
+            return len(rows)>=limit
         finally:
             await conn.execute("SELECT pg_advisory_unlock($1)",LOCK)
 
@@ -1051,8 +1164,9 @@ async def run_loop(bot):
     if not config.FARM_NOTIFICATIONS_ENABLED:
         return
     while True:
+        busy=False
         try:
-            await run_once(bot)
+            busy=await run_once(bot)
         except Exception:
             log.warning("Farm readiness loop failed",exc_info=True)
-        await asyncio.sleep(POLL_SEC)
+        await asyncio.sleep(5 if config.SFL_SCALED_NOTIFICATIONS and config.SFL_SHARED_API_BUDGET and busy else POLL_SEC)

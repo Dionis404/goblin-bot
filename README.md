@@ -103,3 +103,21 @@ GHCR + GitHub Actions ([.github/workflows/deploy.yml](.github/workflows/deploy.y
 * Routine engine generated from the same verified site tree via scripts/sync_routine.mjs. A future batched collector may explicitly mark `_collector.source=community_batch` and `observedAt` (matching the cache timestamp). Nightly snapshots never qualify for notifications.
 * Public rollout requires an adaptive shared scheduler, per-IP budget and bounded batching. Official Community API POST /community/getFarms supports up to 100 selected IDs but is deprecated; use small batches with partial-result handling and a safe single-fetch fallback, not a bypass of API limits.
 * Weather is opt-in: warnings within two hours and at event start. The pinned site readiness bundle applies weather windows and known server-selected locks. A fast notification never uses a snapshot taken before a weather boundary; blocked/uncertain targets require fresh confirmation. Stored honey attachment rates already include weather.
+
+### Scaled notifications preview
+
+`SFL_SCALED_NOTIFICATIONS=true` + `SFL_SHARED_API_BUDGET=true` are **off by
+default**, and must be enabled together with the scaled collector and its
+migration 011 on the same isolated test DB. Bot migration 018 adds only
+activity hint fields. Do not deploy this branch to the production stack or
+enable the public notification gate without a separate coordinated release.
+
+The worker scans 100 due subscriptions, with 3 concurrent processors and
+50 queue admissions per pass. It uses bounded deduplicating queue admission
+(400 total), urgent priority, the shared request budget for old direct SFL
+calls, and adaptive discovery (urgent 2 min, active 5 min, idle 10 min;
+defer nonurgent under pressure). The normal 5-minute freshness rule still
+applies before sending. Older snapshots can only schedule an earlier request.
+This is not a guarantee of every game action between snapshots. No new
+direct API requests are made for notifications, and the pilot access guard
+is unchanged.

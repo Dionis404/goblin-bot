@@ -13,6 +13,7 @@ from aiogram.methods.base import TelegramMethod
 from aiogram.types import BufferedInputFile, InputMediaPhoto, LinkPreviewOptions, Message
 
 from bot.channel import handle_channel_post
+from shared.sfl_api_budget import bot_budget
 from bot.throttle import api_limiter
 from shared import bot_settings, config
 from shared.text import split_message
@@ -59,13 +60,14 @@ async def fetch_announcements() -> list[dict]:
     async with aiohttp.ClientSession(
         connector=connector, timeout=aiohttp.ClientTimeout(total=15)
     ) as client:
-        async with api_limiter:
+        async with api_limiter, bot_budget("discordAnnouncements") as meter:
             async with client.get(
                 f"{config.SFL_API_BASE.rstrip('/')}/community/data",
                 params={"type": "discordAnnouncements"},
                 headers={"x-api-key": config.SFL_API_KEY},
                 proxy=proxy,
             ) as response:
+                meter.result(response.status,response.headers.get("Retry-After"))
                 response.raise_for_status()
                 data = await response.json()
     return data["data"]

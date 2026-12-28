@@ -69,6 +69,8 @@ FARM_URL_TEMPLATE = os.environ.get(
 # Лимит community API — по IP (~1 запрос / 5 с, при перегрузе 1 / 10 с) и общий
 # для всех сервисов на VPS (бот, sfl-collector). 0.15 = не чаще
 # одного запроса в ~6.7 с из этого процесса.
+SFL_SHARED_API_BUDGET = env_flag("SFL_SHARED_API_BUDGET", default=False)
+SFL_SCALED_NOTIFICATIONS = env_flag("SFL_SCALED_NOTIFICATIONS", default=False)
 DEFAULT_API_RATE_PER_SEC = 0.15
 API_RATE_PER_SEC = float(os.environ.get("API_RATE_PER_SEC", DEFAULT_API_RATE_PER_SEC))  # запросов/сек к SFL API
 API_CONCURRENCY = int(os.environ.get("API_CONCURRENCY", "1"))         # одновременных запросов
