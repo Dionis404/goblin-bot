@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 ENGINE = Path(__file__).resolve().parent.parent / "readiness" / "engine.mjs"
 ROUTINE_ENGINE = ENGINE.with_name("routine.mjs")
 POLL_SEC = 15
+COALESCE_MS = 45_000
 FRESH = timedelta(minutes=5)
 DISCOVER = timedelta(minutes=5)
 FAST_REFRESH = timedelta(minutes=2)
@@ -154,6 +155,50 @@ def get_events(timers, categories, captured, forecast_at=None, wall_at=None):
                            "count":int(count),"quantity":quantity,"quantityType":row.get("quantityType"),
                            "approx":bool(row.get("approx")),"predicted":predicted,"profit":row.get("profit") if category=="deliveries" else None,"requirements":row.get("requirements") if category=="deliveries" else None,"detail":row.get("detail") if routine else None}
     return events,next_at
+
+
+def _collection_group(category, name, action, facility):
+    # Petting is one action across different pet names; other timed mechanics
+    # keep item and facility identity, even when notifications are combined.
+    if category=="pets" and action in ("Погладить питомца","Можно погладить"):
+        return (category,"","Погладить питомца",facility)
+    return (category,name,action,facility)
+
+
+def defer_close_collections(timers,events,notified,selected,now):
+    """Hold only newly due rows with a sibling known to mature very soon.
+
+    Never change exact per-cycle keys or pretend future rows are ready. The
+    45-second bound is anchored to the earliest unannounced deadline, rather
+    than sliding forward on each poll. Other groups can still alert immediately.
+    """
+    now_ms=int(now.timestamp()*1000)
+    candidates=defaultdict(list)
+    for key,event in events.items():
+        category=event["category"]
+        if category not in FORECAST_CATEGORIES:continue
+        old=notified.get(key,0)
+        if not finite(old) or old<0:old=0
+        if event["count"]<=int(old):continue
+        fields=json.loads(key)
+        due=fields[5]
+        if due<=0:continue
+        group=_collection_group(category,event["name"],event["action"],event["facility"])
+        candidates[group].append((due,key))
+    limits={group:min(due for due,_ in values)+COALESCE_MS for group,values in candidates.items()}
+    limits={group:limit for group,limit in limits.items() if limit>now_ms}
+    if not limits:return set()
+    waiting=set()
+    for timer in timers:
+        if not isinstance(timer,dict) or timer.get("confirmOnly"):continue
+        category=classify(timer)
+        at,count=timer.get("at"),timer.get("count")
+        if category not in selected or not finite(at) or not finite(count) or not 1<=count<=10000 or at<=now_ms:continue
+        group=_collection_group(category,*(str(timer.get(k) or "")[:120] for k in ("name","action","facility")))
+        limit=limits.get(group)
+        if limit is not None and at<=limit:
+            waiting.update(key for _,key in candidates[group])
+    return waiting
 
 
 def new_events(events, notified):
@@ -659,8 +704,15 @@ async def handle_row(conn,bot,row,now,request_budget):
         try:timers+=await project_routine(row["data"],captured)
         except Exception:log.warning("Optional routine projection unavailable",exc_info=False)
     events,nearest=get_events(timers,selected,captured,now if fast else None,now)
-    new,state=new_events(events,row["notified"] or {})
-    preserve_routine_state(state,row["notified"] or {},selected,now)
+    old_state=row["notified"] or {}
+    deferred=defer_close_collections(timers,events,old_state,selected,now) if fast else set()
+    new,state=new_events({key:value for key,value in events.items() if key not in deferred},old_state)
+    # Deferred rows were not sent. Retain only their already-announced counts
+    # (if any), so a fresh snapshot or restart cannot lose the pending notice.
+    for key in deferred:
+        old=old_state.get(key,0)
+        if finite(old) and old>0:state[key]=min(int(old),events[key]["count"])
+    preserve_routine_state(state,old_state,selected,now)
     if delivery_unknown:
         # A temporary pricing failure is not proof that previously announced
         # deliveries disappeared. Preserve their deduplication state.

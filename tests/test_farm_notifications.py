@@ -449,3 +449,42 @@ def test_pet_petting_digest_summarizes_new_pets_without_names():
     other={**new[0],"action":"Нужно лечение","label":"A","count":1}
     text=job.notification_plain(62559,[*new,other],NOW,300)
     assert "Нужно вылечить" in text and "Пора погладить 1 питомца." in text
+
+@pytest.mark.asyncio
+async def test_adjacent_harvests_coalesce_without_future_or_duplicate_alerts(monkeypatch):
+    conn=MagicMock(fetchval=AsyncMock(return_value=1),execute=AsyncMock())
+    bot=MagicMock(send_message=AsyncMock())
+    due=NOW+timedelta(seconds=45)
+    timers=[timer(name="Broccoli",label="Брокколи",at=int(due.timestamp()*1000),count=43,quantity=86,quantityType="expected"),
+            timer(name="Broccoli",label="Брокколи",at=int(due.timestamp()*1000)+7000,count=23,quantity=46,quantityType="expected")]
+    monkeypatch.setattr(job,"project",AsyncMock(return_value=timers))
+    row=record(fast_mode=True,categories=["crops"])
+    await job.handle_row(conn,bot,row,due,1)
+    bot.send_message.assert_not_awaited()
+    state=conn.fetchval.await_args.args[3]
+    assert state=={}
+    row=record(fast_mode=True,categories=["crops"],last_snapshot_at=NOW,notified=state)
+    await job.handle_row(conn,bot,row,due+timedelta(seconds=15),1)
+    bot.send_message.assert_awaited_once()
+    assert "66 грядок, ≈ 132 шт." in bot.send_message.await_args.args[1]
+    state=conn.fetchval.await_args.args[3]
+    assert len(state)==2
+    row=record(fast_mode=True,categories=["crops"],last_snapshot_at=NOW,notified=state)
+    await job.handle_row(conn,bot,row,due+timedelta(seconds=30),1)
+    assert bot.send_message.await_count==1
+
+def test_coalescing_is_bounded_and_only_matching_groups():
+    timers=[timer(at=MS-1000,count=3),
+            timer(at=MS+20000,count=2),
+            timer(at=MS+80000,count=1),
+            timer(group="mining",name="Wood",label="Дерево",at=MS-1000)]
+    events,_=job.get_events(timers,{"crops","mining"},NOW)
+    delayed=job.defer_close_collections(timers,events,{},{"crops","mining"},NOW)
+    assert len(delayed)==1 and events[next(iter(delayed))]["category"]=="crops"
+    later=NOW+timedelta(seconds=25)
+    events,_=job.get_events(timers,{"crops","mining"},NOW,forecast_at=later)
+    assert not job.defer_close_collections(timers,events,{},{"crops","mining"},later)
+    # A future row that requires a real snapshot must never delay confirmed rows.
+    timers[1]["confirmOnly"]=True
+    events,_=job.get_events(timers,{"crops","mining"},NOW)
+    assert not job.defer_close_collections(timers,events,{},{"crops","mining"},NOW)
