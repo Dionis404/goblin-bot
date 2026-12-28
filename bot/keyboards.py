@@ -51,10 +51,11 @@ def unlink_keyboard(farm_id: int) -> InlineKeyboardMarkup:
 
 
 def menu_keyboard(tickets_tracked: bool) -> InlineKeyboardMarkup:
-    """Главное меню фермера: тоггл отслеживания лидерборда тикетов."""
+    """Главное меню фермера: готовность фермы и лидерборд тикетов."""
     label = "🎟 Отключить отслеживание тикетов" if tickets_tracked else "🎟 Включить отслеживание тикетов"
     return InlineKeyboardMarkup(
         inline_keyboard=[
+            [InlineKeyboardButton(text="🌻 Уведомления фермы", callback_data="farm_notify:menu")],
             [
                 InlineKeyboardButton(
                     text=label,

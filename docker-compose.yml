@@ -26,6 +26,7 @@ services:
         condition: service_completed_successfully
     environment:
       BOT_TOKEN: ${BOT_TOKEN}
+      FARM_NOTIFICATIONS_ENABLED: ${FARM_NOTIFICATIONS_ENABLED:-true}
       TELEGRAM_PROXY: ${TELEGRAM_PROXY:-}
       DB_HOST: ${DB_HOST:-postgres-main}
       DB_PORT: ${DB_PORT:-5432}

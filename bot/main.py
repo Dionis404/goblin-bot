@@ -15,6 +15,7 @@ from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats, BotCommand
 
 from bot.channel import router as channel_router
 from bot.handlers import router
+from bot.farm_notifications import router as farm_notifications_router
 from bot.join_verify import router as join_verify_router
 from bot.subscriber_notify import router as subscriber_notify_router
 from shared import bot_settings, config, db, telegram_stats, tickets_leaderboard
@@ -212,6 +213,7 @@ async def main():
         session=session,
     )
     dp = Dispatcher()
+    dp.include_router(farm_notifications_router)
     dp.include_router(router)
     dp.include_router(channel_router)
     dp.include_router(subscriber_notify_router)
@@ -222,6 +224,7 @@ async def main():
     # такой scope перекрывает Default, поэтому очищаем оба явно перед записью новых.
     commands = [
         BotCommand(command="start", description="Привязать ферму"),
+        BotCommand(command="farm_notify", description="Уведомления о готовности фермы"),
         BotCommand(command="tracking_lb", description="Отслеживание лидерборда тикетов"),
         BotCommand(command="tracking_on", description="Включить отслеживание тикетов"),
         BotCommand(command="tracking_off", description="Выключить отслеживание тикетов"),
@@ -235,7 +238,9 @@ async def main():
     await db.get_pool()
 
     from jobs.sfl_announcements import run_announcements_loop
+    from jobs.farm_notifications import run_loop as farm_notifications_loop
 
+    farm_notifications_task = asyncio.create_task(farm_notifications_loop(bot))
     stats_task = asyncio.create_task(refresh_telegram_stats_loop(bot))
     announcements_task = asyncio.create_task(run_announcements_loop(bot))
     weekly_notify_task = asyncio.create_task(tickets_weekly_notify_loop(bot))
@@ -253,6 +258,7 @@ async def main():
             ],
         )
     finally:
+        farm_notifications_task.cancel()
         join_verify_task.cancel()
         stats_task.cancel()
         announcements_task.cancel()
@@ -260,7 +266,7 @@ async def main():
         game_update_task.cancel()
         lp_leaderboard_task.cancel()
         chapter_reset_task.cancel()
-        await asyncio.gather(announcements_task, return_exceptions=True)
+        await asyncio.gather(announcements_task, farm_notifications_task, return_exceptions=True)
         await db.close_pool()
 
 

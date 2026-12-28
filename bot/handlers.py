@@ -59,6 +59,7 @@ async def cmd_start(message: Message):
             f"Ты уже привязал ферму <b>#{existing['farm_id']}</b> "
             f"(<b>{esc(existing['game_username'], empty='без ника')}</b>).\n"
             f"Изменить привязанную ферму нельзя.\n\n"
+            f"Уведомления фермы — /farm_notify.\n"
             f"Отслеживание лидерборда тикетов — команда /tracking_lb.",
             reply_markup=menu_keyboard(existing["tickets_tracked"]),
         )
@@ -187,6 +188,7 @@ async def confirm_farm(callback: CallbackQuery):
             f"✅ Готово! Ферма <b>#{farm_id}</b> "
             f"(<b>{esc(farm['username'], empty='без ника')}</b>) привязана к тебе.\n\n"
             f"Теперь ты в сообществе GoblinCodex 🎉\n\n"
+            f"Уведомления фермы — /farm_notify.\n"
             f"Отслеживание лидерборда тикетов — команда /tracking_lb.",
             reply_markup=menu_keyboard(tickets_tracked=False),
         )

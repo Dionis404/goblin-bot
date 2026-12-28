@@ -19,6 +19,7 @@ def env_flag(name: str, default: bool) -> bool:
 # --- Telegram ---
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 TELEGRAM_PROXY = os.environ.get("TELEGRAM_PROXY", "").strip() or None
+FARM_NOTIFICATIONS_ENABLED = env_flag("FARM_NOTIFICATIONS_ENABLED", True)
 
 # --- PostgreSQL (postgres-main, БД sfl) ---
 DB_HOST = os.environ.get("DB_HOST", "postgres-main")
