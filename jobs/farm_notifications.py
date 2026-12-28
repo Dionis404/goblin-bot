@@ -245,6 +245,7 @@ HEADLINES = {
     "bounties":"📜 Есть что сдать по баунти", "fishing":"🎣 Ещё можно порыбачить",
     "digging":"🏖 Пора на раскопки", "weather":"🌦 Погода на ферме",
     "telegram_quest":"🎃 Новое задание от Пампкин Пита!",
+    "smart":"💡 Что ещё можно сделать на ферме!",
 }
 # One small, task-specific sentence adds context without timestamps,
 # explanations of the calculation or a generic technical footer.
@@ -368,6 +369,8 @@ def _routine_line(item, captured, offset):
         return "Ещё можно покопать: "+plural_count(item["count"],("попытка","попытки","попыток"))+"."
     if cat=="fishing":
         return f"Осталось {plural_count(item['count'],('попытка','попытки','попыток'))} на сегодня. Проверь удочку и наживку."
+    if cat=="smart":
+        return ("⚠️ " if action=="Риск не успеть" else "")+label+": "+(detail or action)
     if cat=="weather":
         detail=detail.replace("Восстановление ресурсов и производство мёда ×0,5 без защиты","Без защиты ресурсы и мёд восстанавливаются вдвое медленнее").replace("Урожай культур ×0,5 без защиты","Без защиты соберёшь вдвое меньше урожая").replace("Скорость роста грядок ×","Грядки растут быстрее: ×").replace(" · Нужна защита: ",". Пригодится ").replace(" · Защита действует",". Твоя ферма под защитой")
         # The source provides event end in UTC without a year. Localize the

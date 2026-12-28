@@ -111,4 +111,4 @@ async def test_health_exposes_only_pilot_flags():
     async with TestClient(TestServer(api.create_app(pilot_menu_ready=True))) as client:
         response=await client.get("/miniapp/health")
         assert response.status==200
-        assert await response.json()=={"status":"ready","pilot":True,"menuReady":True,"notificationsAvailable":True,"profitableDeliveriesOnly":True,"fastTimers":True,"notificationCategories":31}
+        assert await response.json()=={"status":"ready","pilot":True,"menuReady":True,"notificationsAvailable":True,"profitableDeliveriesOnly":True,"fastTimers":True,"notificationCategories":32}

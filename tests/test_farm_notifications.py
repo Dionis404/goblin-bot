@@ -91,9 +91,9 @@ def test_nightly_wrapper_not_live():
 
 def test_menu_and_safe_message():
     text,keyboard=ui.settings_view(record())
-    assert "31" in text
+    assert "32" in text
     assert sum((button.callback_data or "").startswith("farm_notify:cat:")
-               for row in keyboard.inline_keyboard for button in row)==31
+               for row in keyboard.inline_keyboard for button in row)==32
     events,_=job.get_events([timer(label="<Wheat>")],{"crops"},NOW)
     new,_=job.new_events(events,{})
     text=job.notification_text(62559,new,NOW,300)
@@ -372,7 +372,7 @@ async def test_real_weather_bundles_and_weather_link():
     assert "https://" not in job.notification_text(62559,new,NOW,300)
     assert job.new_events(events,state)[0]==[]
 
-def test_friendly_copy_for_all_31_categories():
+def test_friendly_copy_for_all_32_categories():
     assert set(job.HEADLINES)==set(prefs.CATEGORIES)
     base={"category":"crops","name":"Pepper","label":"Перец","action":"","count":44,
           "quantity":88.2,"quantityType":"expected","approx":True,"predicted":False}
@@ -538,3 +538,28 @@ def test_pete_catalogue_and_best_reward_without_fabricated_values():
     assert "🏆" not in p.describe("Golden Fish",{"Coins":.001})
     assert p.option_value({"Gem":5}, {}) is None
     assert all(k in p.LABELS for rewards in p.QUESTS.values() for _,r in rewards for k in r)
+
+@pytest.mark.asyncio
+async def test_real_bundled_smart_advice_uses_weekly_dedup():
+    from datetime import datetime, timezone
+    now=datetime(2026,12,30,12,tzinfo=timezone.utc)
+    ms=int(now.timestamp()*1000)
+    week=int(datetime(2026,12,28,tzinfo=timezone.utc).timestamp()*1000)
+    farm={"inventory":{"Doll":1},"bounties":{"requests":[{"id":"d1","name":"Pig Doll"},{"id":"d2","name":"Pig Doll"},{"id":"cow","name":"Cow","level":2}],"completed":[]},
+          "craftingBox":{"queue":[{"id":"queue","type":"collectible","name":"Pig Doll","readyAt":ms+3600000}],"recipes":{}},
+          "buildings":{"Crafting Box":[{"coordinates":{"x":1,"y":1},"readyAt":week}]},
+          "barn":{"animals":{"cow":{"type":"Cow","state":"idle","experience":180,"claimedExperience":180,"awakeAt":0}}}}
+    snap={"id":62559,"farm":farm}
+    rows=await job.project_routine(snap,now)
+    events,_=job.get_events(rows,{"smart"},now)
+    new,state=job.new_events(events,{})
+    text=job.notification_text(62559,new,now,300)
+    assert "Доска Поппи" in text and "Pig Doll ×1 уже в крафте" in text
+    assert "Корова" in text and "180 XP" in text
+    assert "smart" not in prefs.DEFAULT_CATEGORIES
+    assert "Пампкин Пит" not in text
+    assert job.new_events(events,state)[0]==[]
+    # A weekly advice state is not repeated on a new snapshot with only progress changing.
+    after=now+timedelta(minutes=1)
+    job.preserve_routine_state({},state,{"smart"},after)
+    assert job.new_events(events,state)[0]==[]
