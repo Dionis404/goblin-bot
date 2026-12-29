@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import time
 from collections import defaultdict, OrderedDict
 from datetime import datetime, timedelta, timezone
@@ -459,6 +460,65 @@ def _uncertain_ready(row):
     return bool(row.get("predicted") or (row.get("approx") and row["category"] not in prefs.ROUTINE_CATEGORIES and row["category"]!="deliveries"))
 
 
+# Keep time-sensitive reminders out of the daily checklist. Grouping changes
+# presentation only: every original event key is reserved by the send loop.
+DAILY_DIGEST_CATEGORIES = prefs.ROUTINE_CATEGORIES - {"smart","weather"}
+MESSAGE_GROUP_ORDER = ("telegram_quest","weather","readiness","deliveries","love_island","daily_digest","smart")
+
+
+def _message_group(row):
+    cat=row["category"]
+    if cat in {"telegram_quest","weather","deliveries","smart"}:return cat
+    if _love_game(row):return "love_island"
+    if cat in DAILY_DIGEST_CATEGORIES:return "daily_digest"
+    return "readiness"
+
+
+def _daily_digest_line(row,captured,offset):
+    cat=row["category"]
+    if cat=="restock":return "📦 Бесплатно пополни семена и инструменты."
+    if cat in {"fishing","digging"}:
+        return prefs.CATEGORIES[cat]+": "+plural_count(row["count"],("попытка","попытки","попыток"))+" на сегодня."
+    if cat=="daily":return "🎁 Забери ежедневный сундук."
+    return prefs.CATEGORIES[cat]+": "+_routine_line(row,captured,offset)
+
+
+def _smart_sections(rows,captured,offset,escape,bold):
+    sections=[]
+    poppy=[r for r in rows if r["label"]=="Доска Поппи"]
+    animal_actions={"Можно сдать","Дождаться пробуждения","Подготовить животное"}
+    animals=[r for r in rows if r["label"]!="Доска Поппи" and r["action"] in animal_actions]
+    other=[r for r in rows if r not in poppy and r not in animals]
+    if poppy:
+        lines=[]
+        for row in poppy:
+            detail=(row.get("detail") or row["action"])[:220]
+            # Break the existing verified plan into individual steps, without
+            # deriving or changing quantities, cost, or completion status.
+            for part in re.split(r"(?<=\.) +",detail):
+                if part.strip():lines.append("• "+escape(part))
+        sections.append((bold("📜 Доска Поппи"),lines))
+    if animals:
+        lines=[];remind=False
+        for row in animals:
+            detail=(row.get("detail") or "")[:220]
+            match=re.fullmatch(r"Животное ур\. (\d+) подходит для баунти ур\. (\d+)\. До пробуждения около (\d+ (?:ч|мин)); забери продукцию перед сдачей\.",detail) if row["action"]=="Дождаться пробуждения" else None
+            if match:
+                current,required,wait=match.groups()
+                line=f"{row['label']}: ур. {current} (нужен {required}), проснётся примерно через {wait}."
+                remind=True
+            else:line=_routine_line(row,captured,offset)
+            lines.append("• "+escape(line))
+        if remind:lines.append(escape("Забери продукцию перед сдачей."))
+        sections.append((bold("🐄 Баунти животных"),lines))
+    if other:
+        sections.append((bold("⏳ Другие задания"),["• "+escape(_routine_line(r,captured,offset)) for r in other]))
+    if sections:
+        head,lines=sections[0]
+        sections[0]=(bold("💡 Умные подсказки")+"\n\n"+head,lines)
+    return sections
+
+
 def notification_text(farm_id, rows, captured, offset, *, plain=False):
     """Short action-focused digest, with the same content in the plain fallback."""
     grouped=defaultdict(list)
@@ -469,10 +529,18 @@ def notification_text(farm_id, rows, captured, offset, *, plain=False):
     escape=(lambda value:value) if plain else html.escape
     bold=(lambda value:value) if plain else (lambda value:"<b>"+value+"</b>")
     sections=[]
+    daily_digest=not single and set(grouped)<=DAILY_DIGEST_CATEGORIES
+    if daily_digest:
+        lines=[escape(_daily_digest_line(r,captured,offset)) for cat in prefs.CATEGORIES for r in grouped.get(cat,[])]
+        sections.append((bold("📋 Ежедневные дела"),lines))
     for category,title in prefs.CATEGORIES.items():
+        if daily_digest:break
         values=grouped.get(category)
         if not values:continue
         heading=HEADLINES.get(category,title) if single else title
+        if category=="smart" and single:
+            sections.extend(_smart_sections(values,captured,offset,escape,bold))
+            continue
         if category=="telegram_quest":
             sections.append((bold(escape(heading))+"\n",[escape(_notification_line(r,captured,offset)) for r in values]))
             continue
@@ -529,7 +597,7 @@ def notification_text(farm_id, rows, captured, offset, *, plain=False):
             prefix="Проверь: " if _uncertain_ready(item) and not all_uncertain else ""
             lines.append("• "+escape(prefix+_notification_line(item,captured,offset)))
         sections.append((heading,lines))
-    text="" if single else bold("🌻 Пора заглянуть на ферму!" if all_uncertain else "🌻 На ферме появились новые дела!")
+    text="" if single or daily_digest else bold("🌻 Пора заглянуть на ферму!" if all_uncertain else "🌻 На ферме появились новые дела!")
     truncated=False
     for heading,lines in sections:
         block=("\n\n" if text else "")+heading
@@ -546,21 +614,23 @@ def notification_text(farm_id, rows, captured, offset, *, plain=False):
 
 
 def notification_batches(farm_id, rows, captured, offset):
-    """Split long digests before reservation. Every row appears in one batch;
-    no truncation marker can consume events that were never shown."""
+    """Separate independent topics, then length-split each digest. Every row
+    appears in one batch; no truncation marker can consume omitted events."""
     order={name:i for i,name in enumerate(prefs.CATEGORIES)}
-    rows=sorted(rows,key=lambda row:order.get(row["category"],len(order)))
-    batch=[]
-    for row in rows:
-        candidate=batch+[row]
-        rendered=notification_text(farm_id,candidate,captured,offset)
-        if batch and rendered.endswith(TRUNCATION_NOTICE):
-            yield batch
-            batch=[row]
-        else:
-            batch=candidate
-    if batch:
-        yield batch
+    groups=defaultdict(list)
+    for row in sorted(rows,key=lambda row:order.get(row["category"],len(order))):
+        groups[_message_group(row)].append(row)
+    for topic in MESSAGE_GROUP_ORDER:
+        batch=[]
+        for row in groups[topic]:
+            candidate=batch+[row]
+            rendered=notification_text(farm_id,candidate,captured,offset)
+            if batch and rendered.endswith(TRUNCATION_NOTICE):
+                yield batch
+                batch=[row]
+            else:
+                batch=candidate
+        if batch:yield batch
 
 
 def notification_plain(farm_id, rows, captured, offset):
