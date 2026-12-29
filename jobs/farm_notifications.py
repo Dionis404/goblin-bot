@@ -397,8 +397,26 @@ def _routine_line(item, captured, offset):
     return f"{label}: {action}"+(f". {detail}" if detail else "")
 
 
+# The island claim ledger says whether today's games have been played for a
+# prize, not whether a prize is currently waiting to be collected.
+LOVE_GAME_LABELS = {
+    "Love Marvel": "Кракен любви",
+    "Love Kraken": "Кракен любви",
+    "Lover's Push": "Порыв влюблённых",
+    "Love Boulder": "Валун любви",
+    "Love Buttons": "Кнопки влюблённых",
+}
+
+
+def _love_game(row):
+    return row.get("facility")=="Love Island" and row.get("action")=="Дневная награда"
+
+
 def _notification_line(row,captured,offset):
     cat=row["category"]
+    if _love_game(row):
+        label=LOVE_GAME_LABELS.get(row["label"],row["label"][:100])
+        return f"Остров любви: {label} — можно сыграть"
     if cat=="telegram_quest":
         detail=row.get("detail")
         return "Загляни к Пампкин Питу в Telegram за ежедневным заданием."+(f"\n\n{detail}" if detail else "")
@@ -457,6 +475,12 @@ def notification_text(farm_id, rows, captured, offset, *, plain=False):
         heading=HEADLINES.get(category,title) if single else title
         if category=="telegram_quest":
             sections.append((bold(escape(heading))+"\n",[escape(_notification_line(r,captured,offset)) for r in values]))
+            continue
+        if category=="other" and all(_love_game(r) for r in values):
+            heading=bold("💗 Остров любви открыт!")
+            if single:
+                heading+="\n\nСегодня можно сыграть в мини-игры:"
+            sections.append((heading,["• "+escape(LOVE_GAME_LABELS.get(r["label"],r["label"][:100]))+ ("" if single else " — можно сыграть") for r in values]))
             continue
         # Petting is one action for every pet, including NFT pets. The
         # notification counts newly ready pets, while the actual event keys

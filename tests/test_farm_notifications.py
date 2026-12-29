@@ -803,3 +803,27 @@ async def test_social_reminder_real_postgres_selection_and_reservation():
         bot.send_message.assert_awaited_once()
     finally:
         await conn.close()
+
+
+def test_love_island_reminder_describes_games_not_claimable_rewards():
+    island=[timer(group="production",name="Love Charm",facility="Love Island",label=label,
+                  action="Дневная награда",at=0,count=1,quantity=None,quantityType=None,approx=False)
+            for label in ("Love Marvel","Lover's Push")]
+    events,_=job.get_events(island,{"other"},NOW)
+    rows,_=job.new_events(events,{})
+    message=job.notification_plain(62559,rows,NOW,300)
+    assert "Остров любви открыт" in message and "сыграть в мини-игры" in message
+    assert "Кракен любви" in message and "Порыв влюблённых" in message
+    assert "Можно забрать награду" not in message
+    bud=timer(group="production",name="Bud Box",facility="Bud Box",label="Bud Box · Port",
+              action="Открыть сундук",at=0,count=1,quantity=None,quantityType=None,approx=False)
+    events,_=job.get_events([*island,bud],{"other"},NOW)
+    rows,_=job.new_events(events,{})
+    mixed=job.notification_text(62559,rows,NOW,300)
+    assert "Остров любви: Кракен любви — можно сыграть" in mixed
+    assert "Bud Box · Port: Можно открыть сундук" in mixed
+    assert "Можно забрать награду" not in mixed
+    events,_=job.get_events([*island,timer()],{"other","crops"},NOW)
+    rows,_=job.new_events(events,{})
+    digest=job.notification_plain(62559,rows,NOW,300)
+    assert "Кракен любви — можно сыграть" in digest and "Пшеница" in digest
