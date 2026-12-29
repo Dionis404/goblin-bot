@@ -1,4 +1,4 @@
-name: Restricted farm pilot v0.7.7
+name: Restricted farm pilot v0.7.8
 
 # A one-time tagged release for the owner-authorized live test of farm 62559.
 # Does not touch the website or its main branch; no public feature activation.
@@ -9,7 +9,7 @@ on:
     paths: ['.github/workflows/pilot-release.yml']
 
 concurrency:
-  group: goblin-bot-pilot-v077
+  group: goblin-bot-pilot-v078
   cancel-in-progress: false
 
 jobs:
@@ -64,8 +64,8 @@ jobs:
       contents: write
       packages: write
     env:
-      RELEASE: v0.7.7
-      PREVIOUS: v0.7.6
+      RELEASE: v0.7.8
+      PREVIOUS: v0.7.7
       IMAGE: ghcr.io/dionis404/goblin-bot
     steps:
       - uses: actions/checkout@v4

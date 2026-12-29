@@ -148,6 +148,10 @@ def get_events(timers, categories, captured, forecast_at=None, wall_at=None):
         fields = [category, *(str(row.get(k) or "")[:120] for k in ("name","label","action","facility")),int(at)]
         if at==0 and row.get("action") in ("Открыть сундук","Дневная награда"):
             fields.append(captured.date().isoformat())
+        # Sickness is per animal, not a bucket count. If one animal recovers
+        # while another falls ill, the new event must still be announced.
+        if category=="animals" and row.get("action")=="Нужно лечение" and isinstance(row.get("healthKey"),str):
+            fields.append(row["healthKey"][:64])
         key=json.dumps(["routine",category,row["routineKey"],int(expiry)] if routine else fields,ensure_ascii=False,separators=(",",":"))
         quantity = row.get("quantity")
         if not finite(quantity) or quantity<0:
@@ -463,11 +467,29 @@ def _uncertain_ready(row):
 # Keep time-sensitive reminders out of the daily checklist. Grouping changes
 # presentation only: every original event key is reserved by the send loop.
 DAILY_DIGEST_CATEGORIES = prefs.ROUTINE_CATEGORIES - {"smart","weather"}
-MESSAGE_GROUP_ORDER = ("telegram_quest","weather","readiness","deliveries","love_island","daily_digest","smart")
+MESSAGE_GROUP_ORDER = ("animal_health","telegram_quest","weather","readiness","deliveries","love_island","daily_digest","smart")
+SICK_ANIMAL_FORMS = {
+    "Chicken": ("курица","курицы","кур"),
+    "Cow": ("корова","коровы","коров"),
+    "Sheep": ("овца","овцы","овец"),
+    "Pig": ("свинья","свиньи","свиней"),
+}
+
+
+def _sick_animal(row):
+    return row.get("category")=="animals" and row.get("action")=="Нужно лечение"
+
+
+def _sick_animal_lines(rows):
+    counts=defaultdict(int)
+    for r in rows:counts[r["name"]]+=r["count"]
+    return ["• "+plural_count(count,SICK_ANIMAL_FORMS.get(name,("животное","животных","животных"))) for name,count in counts.items()]
+
 
 
 def _message_group(row):
     cat=row["category"]
+    if _sick_animal(row):return "animal_health"
     if cat in {"telegram_quest","weather","deliveries","smart"}:return cat
     if _love_game(row):return "love_island"
     if cat in DAILY_DIGEST_CATEGORIES:return "daily_digest"
@@ -540,6 +562,13 @@ def notification_text(farm_id, rows, captured, offset, *, plain=False):
         heading=HEADLINES.get(category,title) if single else title
         if category=="smart" and single:
             sections.extend(_smart_sections(values,captured,offset,escape,bold))
+            continue
+        if category=="animals" and all(_sick_animal(r) for r in values):
+            heading=bold("🚑 Животным нужна помощь!")
+            if single:heading+="\n\nКому нужно лечение:"
+            lines=[escape(line) for line in _sick_animal_lines(values)]
+            lines.append(escape("Для лечения понадобится Barn Delight."))
+            sections.append((heading,lines))
             continue
         if category=="telegram_quest":
             sections.append((bold(escape(heading))+"\n",[escape(_notification_line(r,captured,offset)) for r in values]))
@@ -747,8 +776,36 @@ async def run_projection(snapshot,captured,engine,field):
 
 
 
+def animal_health_rows(snapshot):
+    """The public game state explicitly marks sick animals. Health is checked
+    by the game server; do not infer sickness from healthCheckedAt or predict
+    random outcomes. Keep identity per animal, independent of production or
+    weather/collection availability. IDs stay private as a stable digest."""
+    f=snapshot.get("farm") if isinstance(snapshot,dict) else None
+    if not isinstance(f,dict):return []
+    result=[]
+    valid={"henHouse":{"Chicken"},"barn":{"Cow","Sheep"},"pigpen":{"Pig"}}
+    labels={"Chicken":"Курицы","Cow":"Коровы","Sheep":"Овцы","Pig":"Свиньи"}
+    for building,types in valid.items():
+        data=f.get(building)
+        herd=data.get("animals") if isinstance(data,dict) else None
+        if not isinstance(herd,dict):continue
+        for ident,a in herd.items():
+            if not isinstance(a,dict) or a.get("state")!="sick":continue
+            kind=a.get("type")
+            if not isinstance(kind,str) or kind not in types:continue
+            key=hashlib.sha256((building+":"+str(ident)).encode()).hexdigest()[:32]
+            result.append({"group":"animals","name":kind,"label":labels[kind],"facility":building,
+                           "healthKey":key,"at":0,"count":1,"approx":False,"confirmOnly":True,
+                           "action":"Нужно лечение","quantity":None})
+    return result
+
+
 async def project(snapshot,captured):
-    return await run_projection(snapshot,captured,ENGINE,"timers")
+    rows=await run_projection(snapshot,captured,ENGINE,"timers")
+    # The shared engine groups sick animals by type and may apply building
+    # availability. Replace those rows with confirmed per-animal health rows.
+    return [r for r in rows if not (isinstance(r,dict) and r.get("group")=="animals" and r.get("action")=="Нужно лечение")]+animal_health_rows(snapshot)
 
 
 async def project_cached(farm_id,snapshot,captured):

@@ -867,3 +867,36 @@ async def test_mixed_morning_notifications_separated_and_reserved_once(monkeypat
     assert reservations[-1][4]==NOW and reservations[0][4] is None
     await job.handle_row(conn,bot,record(**{**row,"notified":reservations[-1][3],"last_snapshot_at":NOW}),NOW+timedelta(seconds=15),1)
     assert bot.send_message.await_count==3
+
+
+@pytest.mark.asyncio
+async def test_confirmed_sickness_is_urgent_and_cure_then_new_pig_not_lost(monkeypatch):
+    base={"id":62559,"updatedAt":NOW.isoformat(),"farm":{"pigpen":{"animals":{
+        "one":{"type":"Pig","state":"sick","awakeAt":MS+3600000},
+        "two":{"type":"Pig","state":"idle","awakeAt":MS+3600000,"healthCheckedAt":MS-1000},
+    }},"barn":{"animals":{"cow":{"type":"Cow","state":"idle","healthCheckedAt":MS-999999}}}}}
+    timers=await job.project(base,NOW)
+    sick=[r for r in timers if r["action"]=="Нужно лечение"]
+    assert len(sick)==1 and sick[0]["facility"]=="pigpen" and sick[0]["at"]==0 and sick[0]["confirmOnly"]
+    events,_=job.get_events(timers,{"animals"},NOW)
+    new,state=job.new_events(events,{})
+    assert len(new)==1
+    message=job.notification_plain(62559,new,NOW,300)
+    assert "Животным нужна помощь" in message and "1 свинья" in message and "Barn Delight" in message
+    assert job.new_events(events,state)[0]==[]
+    # A different pig falls ill while the first is healed: count unchanged,
+    # but the identity is distinct, so the new case must be announced.
+    base["farm"]["pigpen"]["animals"]["one"]["state"]="idle"
+    base["farm"]["pigpen"]["animals"]["two"]["state"]="sick"
+    timers=await job.project(base,NOW+timedelta(seconds=30))
+    later,_=job.get_events(timers,{"animals"},NOW+timedelta(seconds=30))
+    new2,state2=job.new_events(later,state)
+    assert len(new2)==1 and new2[0]["eventKey"]!=new[0]["eventKey"]
+    crop_events,_=job.get_events([timer()],{"crops"},NOW)
+    crop,_=job.new_events(crop_events,{})
+    batches=list(job.notification_batches(62559,[*crop,*new2],NOW,300))
+    assert len(batches)==2 and all(r["action"]=="Нужно лечение" for r in batches[0])
+    base["farm"]["pigpen"]["animals"]["two"]["state"]="idle"
+    healthy=await job.project(base,NOW+timedelta(minutes=1))
+    assert not any(r["action"]=="Нужно лечение" for r in healthy)
+    assert job.get_events(healthy,{"animals"},NOW+timedelta(minutes=1))[0]=={}
