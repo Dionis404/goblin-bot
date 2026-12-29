@@ -70,6 +70,7 @@ def classify(row):
     if facility == "Cave": return "cave"
     if facility == "Lava Pit": return "obsidian"
     if facility == "Power Skills": return "power"
+    if facility == "Shrines" and action=="Святыня истекла":return "shrines"
     return "other"
 
 
@@ -136,6 +137,10 @@ def get_events(timers, categories, captured, forecast_at=None, wall_at=None):
             continue
         routine=category in prefs.ROUTINE_CATEGORIES
         if category=="telegram_quest" and at<=0:continue
+        if category=="shrines":
+            # Catch up today after quiet hours; old expired decorations are
+            # not a reason to spam a newly enabled notification category.
+            if at<=0 or int((wall_at or forecast_at or captured).timestamp()*1000)>=at+86_400_000:continue
         if routine:
             expiry=row.get("validUntil")
             if not finite(expiry) or expiry<=int((wall_at or forecast_at or captured).timestamp()*1000) or not row.get("routineKey"):continue
@@ -247,6 +252,7 @@ HEADLINES = {
     "craft":"🛠 Загляни в мастерскую!", "ferment":"🫙 Пора заглянуть в Aging Shed",
     "traps":"🦀 Проверь ловушки!", "cave":"🍄 Есть дела в пещере",
     "obsidian":"💎 Пора за обсидианом!", "power":"⚡ Проверь способности!",
+    "shrines":"⚠️ Истёк срок действия святынь",
     "deliveries":"📜 Выгодные доставки", "other":"🎁 Загляни за наградами",
     "daily":"🎁 Твой ежедневный сундук", "restock":"📦 Бесплатное пополнение магазина",
     "pet_food":"🐾 Питомцы ждут тебя!", "pet_fetch":"🐾 Добыча с питомцами",
@@ -422,6 +428,9 @@ def _notification_line(row,captured,offset):
     if _love_game(row):
         label=LOVE_GAME_LABELS.get(row["label"],row["label"][:100])
         return f"Остров любви: {label} — можно сыграть"
+    if cat=="shrines":
+        label=row["label"][:100]
+        return label+": бонус закончился"+(f" ({row['count']} шт.)" if row["count"]>1 else "")
     if cat=="telegram_quest":
         detail=row.get("detail")
         return "Загляни к Пампкин Питу в Telegram за ежедневным заданием."+(f"\n\n{detail}" if detail else "")
@@ -467,7 +476,7 @@ def _uncertain_ready(row):
 # Keep time-sensitive reminders out of the daily checklist. Grouping changes
 # presentation only: every original event key is reserved by the send loop.
 DAILY_DIGEST_CATEGORIES = prefs.ROUTINE_CATEGORIES - {"smart","weather"}
-MESSAGE_GROUP_ORDER = ("animal_health","telegram_quest","weather","readiness","deliveries","love_island","daily_digest","smart")
+MESSAGE_GROUP_ORDER = ("animal_health","shrines","telegram_quest","weather","readiness","deliveries","love_island","daily_digest","smart")
 SICK_ANIMAL_FORMS = {
     "Chicken": ("курица","курицы","кур"),
     "Cow": ("корова","коровы","коров"),
@@ -490,7 +499,7 @@ def _sick_animal_lines(rows):
 def _message_group(row):
     cat=row["category"]
     if _sick_animal(row):return "animal_health"
-    if cat in {"telegram_quest","weather","deliveries","smart"}:return cat
+    if cat in {"telegram_quest","weather","deliveries","smart","shrines"}:return cat
     if _love_game(row):return "love_island"
     if cat in DAILY_DIGEST_CATEGORIES:return "daily_digest"
     return "readiness"
@@ -560,6 +569,12 @@ def notification_text(farm_id, rows, captured, offset, *, plain=False):
         values=grouped.get(category)
         if not values:continue
         heading=HEADLINES.get(category,title) if single else title
+        if category=="shrines":
+            heading=bold("⚠️ Пора продлить святыни!")
+            lines=["• "+escape(_notification_line(r,captured,offset)) for r in values]
+            lines.append(escape("Продли святыню, чтобы снова получать бонус."))
+            sections.append((heading+"\n",lines))
+            continue
         if category=="smart" and single:
             sections.extend(_smart_sections(values,captured,offset,escape,bold))
             continue
@@ -801,11 +816,61 @@ def animal_health_rows(snapshot):
     return result
 
 
+# Official collectibleBuilt.ts EXPIRY_COOLDOWNS at 074aa642 (1.0 game source).
+# Only renew-able shrines; Golden Shrine is permanent and substitutes for
+# animal shrines and Obsidian (but never Legendary or Trading).
+SHRINE_DAYS={name:7 for name in ("Fox Shrine","Hound Shrine","Boar Shrine","Sparrow Shrine","Toucan Shrine","Collie Shrine","Badger Shrine","Stag Shrine","Mole Shrine","Bear Shrine","Tortoise Shrine","Moth Shrine","Bantam Shrine")}
+SHRINE_DAYS.update({"Legendary Shrine":1,"Obsidian Shrine":14,"Trading Shrine":30})
+GOLDEN_SHRINE_COVERED=set(SHRINE_DAYS)-{"Legendary Shrine","Trading Shrine"}
+
+
+def shrine_expiry_rows(snapshot,captured):
+    """Use only placed, unused, known shrine records. Expiry is createdAt +
+    official cooldown + extension; no history fallback for removed shrines.
+    Rows remain scheduled while active, and expire from the feed after 24h."""
+    def obj(value):return value if isinstance(value,dict) else {}
+    farm=obj(obj(snapshot).get("farm"));now=int(captured.timestamp()*1000)
+    interior=obj(farm.get("interior"))
+    surfaces=[obj(farm.get("collectibles")),obj(obj(farm.get("home")).get("collectibles")),obj(obj(interior.get("ground")).get("collectibles")),obj(obj(interior.get("level_one")).get("collectibles"))]
+    def placed(name):
+        for surface in surfaces:
+            entries=surface.get(name)
+            if not isinstance(entries,list):continue
+            for p in entries:
+                if not isinstance(p,dict) or not isinstance(p.get("coordinates"),dict) or p.get("removedAt") or p.get("used"):continue
+                if not all(finite(p["coordinates"].get(k)) for k in ("x","y")):continue
+                yield p
+    golden=any(finite(p.get("placedAt")) and 0<p["placedAt"]<=now for p in placed("Golden Shrine"))
+    # The game's authenticated state may also carry an open Golden Shrine
+    # placement interval. Treat explicit still-active history as coverage.
+    history=obj(farm.get("boostHistory")).get("Golden Shrine")
+    if isinstance(history,list):
+        golden=golden or any(isinstance(w,dict) and finite(w.get("from")) and finite(w.get("to")) and w["from"]<=now<w["to"] for w in history)
+    result=[]
+    for name,days in SHRINE_DAYS.items():
+        if golden and name in GOLDEN_SHRINE_COVERED:continue
+        expiries=[]
+        for p in placed(name):
+            start=p.get("createdAt");extension=p.get("extendedMs")
+            if extension is None:extension=0
+            if not finite(start) or not 0<start<=now or not finite(extension) or extension<0:continue
+            expires=int(start+days*86_400_000+extension)
+            if now-86_400_000<expires<=now+366*86_400_000:expiries.append(expires)
+        if not expiries:continue
+        # Shrine effects don't stack. If another placed copy still supplies
+        # the same bonus, don't warn that the effect has already ended.
+        expires=max(expiries)
+        result.append({"group":"production","name":name,"label":name,"facility":"Shrines",
+                       "at":expires,"count":1,"approx":False,"confirmOnly":True,
+                       "action":"Святыня истекла","quantity":None})
+    return result
+
+
 async def project(snapshot,captured):
     rows=await run_projection(snapshot,captured,ENGINE,"timers")
     # The shared engine groups sick animals by type and may apply building
     # availability. Replace those rows with confirmed per-animal health rows.
-    return [r for r in rows if not (isinstance(r,dict) and r.get("group")=="animals" and r.get("action")=="Нужно лечение")]+animal_health_rows(snapshot)
+    return [r for r in rows if not (isinstance(r,dict) and r.get("group")=="animals" and r.get("action")=="Нужно лечение")]+animal_health_rows(snapshot)+shrine_expiry_rows(snapshot,captured)
 
 
 async def project_cached(farm_id,snapshot,captured):
@@ -1028,7 +1093,7 @@ async def handle_row(conn,bot,row,now,request_budget):
     # Otherwise fall back to normal five-minute discovery. No constant
     # two-minute polling of sleeping/no-op farms.
     soon_ms=int((now+FAST_REFRESH).timestamp()*1000)
-    active=bool(timers and any(isinstance(t,dict) and classify(t) in selected & (FORECAST_CATEGORIES|{"telegram_quest"}) and finite(t.get("at")) and 0<=t["at"]<=soon_ms for t in timers))
+    active=bool(timers and any(isinstance(t,dict) and classify(t) in selected & (FORECAST_CATEGORIES|{"telegram_quest","shrines"}) and finite(t.get("at")) and 0<=t["at"]<=soon_ms and (classify(t)!="shrines" or t["at"]>captured.timestamp()*1000) for t in timers))
     interval=FAST_REFRESH if fast and (active or not fresh) else RETRY_REQUEST
     should_request=not valid or boundary or now-captured>=interval
     requested=0

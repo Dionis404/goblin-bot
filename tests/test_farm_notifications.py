@@ -91,9 +91,9 @@ def test_nightly_wrapper_not_live():
 
 def test_menu_and_safe_message():
     text,keyboard=ui.settings_view(record())
-    assert "32" in text
+    assert "33" in text
     assert sum((button.callback_data or "").startswith("farm_notify:cat:")
-               for row in keyboard.inline_keyboard for button in row)==32
+               for row in keyboard.inline_keyboard for button in row)==33
     events,_=job.get_events([timer(label="<Wheat>")],{"crops"},NOW)
     new,_=job.new_events(events,{})
     text=job.notification_text(62559,new,NOW,300)
@@ -372,7 +372,7 @@ async def test_real_weather_bundles_and_weather_link():
     assert "https://" not in job.notification_text(62559,new,NOW,300)
     assert job.new_events(events,state)[0]==[]
 
-def test_friendly_copy_for_all_32_categories():
+def test_friendly_copy_for_all_33_categories():
     assert set(job.HEADLINES)==set(prefs.CATEGORIES)
     base={"category":"crops","name":"Pepper","label":"Перец","action":"","count":44,
           "quantity":88.2,"quantityType":"expected","approx":True,"predicted":False}
@@ -900,3 +900,59 @@ async def test_confirmed_sickness_is_urgent_and_cure_then_new_pig_not_lost(monke
     healthy=await job.project(base,NOW+timedelta(minutes=1))
     assert not any(r["action"]=="Нужно лечение" for r in healthy)
     assert job.get_events(healthy,{"animals"},NOW+timedelta(minutes=1))[0]=={}
+
+
+@pytest.mark.asyncio
+async def test_shrine_expiry_uses_actual_snapshot_renewal_extension_and_golden(monkeypatch):
+    day=86400000
+    due=NOW+timedelta(seconds=30)
+    expire=int(due.timestamp()*1000)
+    def p(start,**kw):return {"createdAt":start,"coordinates":{"x":0,"y":0},**kw}
+    farm={"collectibles":{
+        "Moth Shrine":[p(expire-7*day)],
+        "Sparrow Shrine":[p(MS-7*day,extendedMs=day)],
+        "Badger Shrine":[p(MS-7*day,removedAt=MS-1000)],
+        "Collie Shrine":[p(MS-12*day)],
+        "Bear Shrine":[p(MS-7*day,coordinates=None)],
+        "Legendary Shrine":[p(MS-day-1000)],
+        "Obsidian Shrine":[p(MS-14*day-1000)],
+        "Trading Shrine":[p(MS-30*day-1000)],
+    }}
+    snap={"id":62559,"updatedAt":NOW.isoformat(),"farm":farm}
+    rows=job.shrine_expiry_rows(snap,NOW)
+    result={r['name']:r['at'] for r in rows}
+    assert result=={"Moth Shrine":expire,"Sparrow Shrine":MS+day,"Legendary Shrine":MS-1000,"Obsidian Shrine":MS-1000,"Trading Shrine":MS-1000}
+    assert "shrines" not in prefs.DEFAULT_CATEGORIES
+    events,_=job.get_events(rows,{"shrines"},NOW,forecast_at=due)
+    assert "Moth Shrine" not in [r["name"] for r in events.values()]
+    due_rows=job.shrine_expiry_rows(snap,due)
+    events,_=job.get_events(due_rows,{"shrines"},due)
+    new,state=job.new_events(events,{})
+    assert "Moth Shrine" in [r["name"] for r in new]
+    assert "Пора продлить святыни" in job.notification_plain(62559,new,due,300)
+    assert "Moth Shrine: бонус закончился" in job.notification_plain(62559,new,due,300)
+    assert job.new_events(events,state)[0]==[]
+    # A new actual placement/renewal cannot produce a stale expiry notice.
+    farm["collectibles"]["Moth Shrine"][0]["createdAt"]=expire
+    renewed=job.shrine_expiry_rows(snap,due)
+    assert next(r for r in renewed if r["name"]=="Moth Shrine")["at"]==expire+7*day
+    farm["collectibles"]["Golden Shrine"]=[p(MS-day,placedAt=MS-1000)]
+    assert {r["name"] for r in job.shrine_expiry_rows(snap,due)}=={"Legendary Shrine","Trading Shrine"}
+    farm["collectibles"].pop("Golden Shrine")
+    # Preserve the priority in mixed notifications and don't use the forecast.
+    crop_events,_=job.get_events([timer()],{"crops"},due)
+    crop,_=job.new_events(crop_events,{})
+    batches=list(job.notification_batches(62559,[*crop,*new],due,300))
+    assert len(batches)==2 and all(r["category"]=="shrines" for r in batches[0])
+    assert not job.get_events(due_rows,{"shrines"},due,wall_at=due+timedelta(days=1))[0]
+
+@pytest.mark.asyncio
+async def test_shrine_engine_reads_confirmed_actual_expiry(monkeypatch):
+    farm={"collectibles":{"Moth Shrine":[{"coordinates":{"x":1,"y":1},"createdAt":MS-7*86400000-1000}]}}
+    snap={"id":62559,"updatedAt":NOW.isoformat(),"farm":farm}
+    row=record(categories=["shrines"],data=snap,fast_mode=True)
+    conn=MagicMock(fetchval=AsyncMock(return_value=1),execute=AsyncMock())
+    bot=MagicMock(send_message=AsyncMock())
+    await job.handle_row(conn,bot,row,NOW,1)
+    bot.send_message.assert_awaited_once()
+    assert "Moth Shrine: бонус закончился" in bot.send_message.await_args.args[1]
