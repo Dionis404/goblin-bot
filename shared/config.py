@@ -53,6 +53,9 @@ REPOST_YAKKAMON_TOPIC_ID = int(os.environ.get("REPOST_YAKKAMON_TOPIC_ID", "0") o
 REPOST_GOBINCODEX_TOPIC_ID = int(os.environ.get("REPOST_GOBINCODEX_TOPIC_ID", "0") or "0") or None
 REPOST_SUNFLOWERLAND_TOPIC_ID = int(os.environ.get("REPOST_SUNFLOWERLAND_TOPIC_ID", "0") or "0") or None
 
+# Cached public event API inside shared-net (not the game API).
+GROUP_GAME_COLLECTOR_URL = os.environ.get("GROUP_GAME_COLLECTOR_URL", "http://sfl-collector-api:8000").strip()
+
 # --- SFL API ---
 SFL_API_BASE = os.environ.get("SFL_API_BASE", "https://api.sunflower-land.com")
 # Ключ авторизации community API (передаётся в заголовке x-api-key)

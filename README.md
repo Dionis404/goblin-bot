@@ -103,3 +103,20 @@ GHCR + GitHub Actions ([.github/workflows/deploy.yml](.github/workflows/deploy.y
 * Routine engine generated from the same verified site tree via scripts/sync_routine.mjs. A future batched collector may explicitly mark `_collector.source=community_batch` and `observedAt` (matching the cache timestamp). Nightly snapshots never qualify for notifications.
 * Public rollout requires an adaptive shared scheduler, per-IP budget and bounded batching. Official Community API POST /community/getFarms supports up to 100 selected IDs but is deprecated; use small batches with partial-result handling and a safe single-fetch fallback, not a bypass of API limits.
 * Weather is opt-in: warnings within two hours and at event start. The pinned site readiness bundle applies weather windows and known server-selected locks. A fast notification never uses a snapshot taken before a weather boundary; blocked/uncertain targets require fresh confirmation. Stored honey attachment rates already include weather.
+
+
+### Групповые уведомления о событиях Sunflower Land
+
+Используют только кэш sfl-collector внутри shared-net: `/sfl/calendar/current`
+и `/sfl/love-island/current`. Прямых запросов к игровому API нет.
+Отправка исключительно в настроенную тему Sunflower Land
+(`REPOST_CHAT_ID`, `REPOST_SUNFLOWERLAND_TOPIC_ID`), без запасного чата.
+Все три категории по умолчанию выключены. Администратор управляет ими в личке:
+- `/group_weather on|off` — за 2 часа и в начале погодного события;
+- `/group_love_island on|off` — за 10 минут и при открытии;
+- `/group_love_shop on|off` — дневная витрина (один раз за UTC-день).
+
+Проверка раз в минуту; для окон требуется снимок не старше 3 часов.
+Время в объявлениях — МСК. Прогноз основан на консенсусе топовых ферм и
+может отличаться в зависимости от острова. Повторные сообщения после рестарта
+блокируются атомарной записью в существующую таблицу bot_settings.

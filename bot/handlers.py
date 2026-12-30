@@ -622,6 +622,36 @@ async def game_update_notify_toggle(message: Message):
     await message.answer(reply)
 
 
+@router.message(Command("group_weather", "group_love_island", "group_love_shop"))
+async def group_game_notify_toggle(message: Message):
+    """Separate, disabled-by-default group notification switches in private chat."""
+    if not message.from_user or not _is_admin(message.from_user.id):
+        return
+    from jobs.group_game_notifications import WEATHER_KEY, ISLAND_KEY, SHOP_KEY, target
+
+    parts = message.text.split(maxsplit=1)
+    command = parts[0].split("@", 1)[0].lstrip("/")
+    choices = {
+        "group_weather": (WEATHER_KEY, "Погода в группе"),
+        "group_love_island": (ISLAND_KEY, "Открытия Острова любви"),
+        "group_love_shop": (SHOP_KEY, "Витрина Острова любви"),
+    }
+    if command not in choices:
+        return
+    key, label = choices[command]
+    arg = parts[1].strip().lower() if len(parts) > 1 else ""
+    if arg == "on" and target() is None:
+        await message.answer("Не настроена тема Sunflower Land. Рассылка не включена.")
+        return
+    if arg in ("on", "off"):
+        enabled = arg == "on"
+        await bot_settings.set_bool(key, enabled)
+    else:
+        enabled = await bot_settings.get_bool(key, default=False)
+    await message.answer(f"{label}: <b>{'включено' if enabled else 'выключено'}</b>.\n"
+                         f"/{command} on|off")
+
+
 @router.message(Command("admin"))
 async def cmd_admin(message: Message):
     """Справка по админским командам (список не светится в меню "☰" бота)."""
@@ -642,6 +672,9 @@ async def cmd_admin(message: Message):
         "/subscriber_notify on|off — уведомления в личку о подписке/отписке от канала\n"
         "/tickets_weekly_notify on|off — еженедельная рассылка отчёта по лидерборду тикетов в группу\n"
         "/game_update_notify on|off — уведомления о новых версиях Sunflower Land (без аргумента — статус)\n"
+        "/group_weather on|off — погода в теме Sunflower Land\n"
+        "/group_love_island on|off — открытия острова\n"
+        "/group_love_shop on|off — витрина раз в день\n"
         "/whois &lt;farm_id | @ник | telegram_id&gt; — кто привязал ферму\n"
         "/unlink &lt;farm_id&gt; — снять привязку фермы (с подтверждением)\n"
         "/bind_notify on|off — уведомления в личку о каждой новой привязке фермы\n"

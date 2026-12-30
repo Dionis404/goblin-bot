@@ -284,6 +284,9 @@ async def main():
     from jobs.sfl_announcements import run_announcements_loop
     from jobs.farm_notifications import run_loop as farm_notifications_loop
 
+    from jobs.group_game_notifications import run_loop as group_game_loop
+
+    group_game_task = asyncio.create_task(group_game_loop(bot))
     farm_notifications_task = asyncio.create_task(farm_notifications_loop(bot))
     stats_task = asyncio.create_task(refresh_telegram_stats_loop(bot))
     announcements_task = asyncio.create_task(run_announcements_loop(bot))
@@ -302,6 +305,7 @@ async def main():
             ],
         )
     finally:
+        group_game_task.cancel()
         farm_notifications_task.cancel()
         join_verify_task.cancel()
         stats_task.cancel()
@@ -310,7 +314,7 @@ async def main():
         game_update_task.cancel()
         lp_leaderboard_task.cancel()
         chapter_reset_task.cancel()
-        await asyncio.gather(announcements_task, farm_notifications_task, return_exceptions=True)
+        await asyncio.gather(announcements_task, farm_notifications_task, group_game_task, return_exceptions=True)
         if miniapp_runner:
             await miniapp_runner.cleanup()
         await db.close_pool()

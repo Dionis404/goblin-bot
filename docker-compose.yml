@@ -26,6 +26,7 @@ services:
         condition: service_completed_successfully
     environment:
       BOT_TOKEN: ${BOT_TOKEN}
+      GROUP_GAME_COLLECTOR_URL: ${GROUP_GAME_COLLECTOR_URL:-http://sfl-collector-api:8000}
       FARM_NOTIFICATIONS_ENABLED: ${FARM_NOTIFICATIONS_ENABLED:-true}
       FARM_FEATURE_PUBLIC: ${FARM_FEATURE_PUBLIC:-false}
       FARM_FEATURE_TEST_IDS: ${FARM_FEATURE_TEST_IDS:-62559}
