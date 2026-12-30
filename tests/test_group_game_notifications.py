@@ -52,7 +52,8 @@ def test_calendar_overlays_use_utc_day():
 
 def test_island_windows_and_shop():
     soon, shop = job.island_notices(island(),NOW)
-    assert soon.key.endswith(":soon") and "15:07 МСК" in soon.text
+    assert soon.key.endswith(":soon") and "15:07 МСК" in soon.text and "через 7 мин" in soon.text
+    assert "Остров закрыт" in shop.text and "через 7 мин" in shop.text
     assert "10000 Love Charm" in shop.text and "&lt;unsafe&gt;" in shop.text
     assert not job.island_notices(island(-1,29),NOW,shop=False)
     assert not job.island_notices(island(0,30),NOW,shop=False)
@@ -126,3 +127,15 @@ async def test_ambiguous_delivery_never_releases_reservation(monkeypatch):
     notice=job.island_notices(island(),NOW)[0]
     assert not await job.deliver(bot,notice,(-100,42),job.ISLAND_KEY)
     pool.execute.assert_not_awaited()
+
+def test_shop_shows_open_and_next_window_without_extra_notice():
+    [shop] = job.island_notices(island(-1,29),NOW)
+    assert shop.key == "love-island:shop:2026-12-30"
+    assert "Остров открыт" in shop.text and "через 29 мин" in shop.text and "15:29 МСК" in shop.text
+    [shop] = job.island_notices(island(456,486),NOW)
+    assert "Остров закрыт" in shop.text and "через 7 ч 36 мин" in shop.text and "22:36 МСК" in shop.text
+    [shop] = job.island_notices({**island(),"taken_at":stamp(-181)},NOW)
+    assert "неизвестно" in shop.text and "Остров закрыт" not in shop.text and "Остров открыт" not in shop.text
+    [shop] = job.island_notices({**island(),"windows":[]},NOW)
+    assert "неизвестно" in shop.text
+    assert job.duration_text(timedelta(seconds=1))=="1 мин"

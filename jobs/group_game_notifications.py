@@ -5,6 +5,7 @@ channel or to a different topic. A durable reservation prevents restart spam.
 import asyncio
 import hashlib
 import logging
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -60,6 +61,34 @@ def fresh(raw, now):
 
 def time_text(value):
     return value.astimezone(MOSCOW).strftime("%d.%m, %H:%M МСК")
+
+
+def duration_text(delta):
+    minutes = max(1, math.ceil(delta.total_seconds() / 60))
+    hours, remainder = divmod(minutes, 60)
+    if hours:
+        return f"{hours} ч" + (f" {remainder} мин" if remainder else "")
+    return f"{minutes} мин"
+
+
+def island_status(data, now):
+    """Describe the next window, not the availability of the daily shop."""
+    unknown = "Время следующего открытия пока неизвестно."
+    if not fresh(data.get("taken_at"), now) or not isinstance(data.get("windows"), list):
+        return unknown
+    windows = []
+    for window in data["windows"]:
+        if not isinstance(window, dict):
+            continue
+        start, end = dt(window.get("opens_at")), dt(window.get("closes_at"))
+        if start is not None and end is not None and start < end and end > now:
+            windows.append((start, end))
+    if not windows:
+        return unknown
+    start, end = min(windows)
+    if start <= now < end:
+        return f"🟢 Остров открыт! Закроется через {duration_text(end - now)} (в {time_text(end)})."
+    return f"🔒 Остров закрыт. Откроется через {duration_text(start - now)} ({time_text(start)})."
 
 
 def upcoming(start, end, now, advance):
@@ -157,7 +186,7 @@ def island_notices(data, now, *, openings=True, shop=True):
             if key in seen:
                 continue
             seen.add(key)
-            heading = "💗 Остров любви скоро откроется!"
+            heading = f"💗 Остров любви откроется через {duration_text(start - now)}!"
             result.append(Notice(key, f"<b>{heading}</b>\n\n"
                                  f"Открытие: {time_text(start)}\nЗакрытие: {time_text(end)}"))
     rotation = data.get("shop")
@@ -167,7 +196,7 @@ def island_notices(data, now, *, openings=True, shop=True):
             lines = shop_lines(rotation.get("items"))
             if lines:
                 # The rotation is valid for this UTC date; no historic catch-up.
-                text = "<b>🛍 Остров любви: витрина дня</b>\n\n"
+                text = "<b>🛍 Остров любви: витрина дня</b>\n\n" + island_status(data, now) + "\n\n"
                 for line in lines:
                     if len(text) + len(line) > 3500:
                         text += "\n• Остальные товары смотри в игре."
