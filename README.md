@@ -112,8 +112,8 @@ GHCR + GitHub Actions ([.github/workflows/deploy.yml](.github/workflows/deploy.y
 Отправка исключительно в настроенную тему Sunflower Land
 (`REPOST_CHAT_ID`, `REPOST_SUNFLOWERLAND_TOPIC_ID`), без запасного чата.
 Все три категории по умолчанию выключены. Администратор управляет ими в личке:
-- `/group_weather on|off` — за 2 часа и в начале погодного события;
-- `/group_love_island on|off` — за 10 минут и при открытии;
+- `/group_weather on|off` — за 2 часа до погодного события, без повтора при старте;
+- `/group_love_island on|off` — за 10 минут до открытия, без повтора при старте;
 - `/group_love_shop on|off` — дневная витрина (один раз за UTC-день).
 
 Проверка раз в минуту; для окон требуется снимок не старше 3 часов.

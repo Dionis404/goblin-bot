@@ -1,7 +1,8 @@
-name: Restricted farm pilot v0.7.10
+name: Restricted farm pilot v0.7.11
 
 # A one-time tagged release for the owner-authorized live test of farm 62559.
-# Does not touch the website or its main branch; no public feature activation.
+# Does not touch the website or its main branch; personal farm pilot remains restricted.
+# Group calendar announcements stay off unless explicitly enabled by the owner.
 # Only this workflow file changing on the named feature branch starts release.
 on:
   push:
@@ -9,7 +10,7 @@ on:
     paths: ['.github/workflows/pilot-release.yml']
 
 concurrency:
-  group: goblin-bot-pilot-v0710
+  group: goblin-bot-pilot-v0711
   cancel-in-progress: false
 
 jobs:
@@ -64,8 +65,8 @@ jobs:
       contents: write
       packages: write
     env:
-      RELEASE: v0.7.10
-      PREVIOUS: v0.7.9
+      RELEASE: v0.7.11
+      PREVIOUS: v0.7.10
       IMAGE: ghcr.io/dionis404/goblin-bot
     steps:
       - uses: actions/checkout@v4

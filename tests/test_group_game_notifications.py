@@ -24,11 +24,12 @@ def island(start=7, end=37):
                 {"name":"<unsafe>","cost":{"items":{"Love Charm":"1500"}}}
             ]}}
 
-def test_weather_two_phases_and_dedup():
+def test_weather_only_before_start_and_dedup():
     [soon] = job.weather_notices(calendar(),NOW)
     assert soon.key.endswith(":soon") and "Thaw Stone" in soon.text
     assert "Прогноз может отличаться" in soon.text
-    assert job.weather_notices(calendar(-15),NOW)[0].key.endswith(":active")
+    assert not job.weather_notices(calendar(-15),NOW)
+    assert not job.weather_notices(calendar(0),NOW)
     assert not job.weather_notices(calendar(121),NOW)
     assert not job.weather_notices(calendar(-121),NOW)
     assert not job.weather_notices({**calendar(),"weather_taken_at":stamp(-181)},NOW)
@@ -44,15 +45,17 @@ def test_calendar_overlays_use_utc_day():
     # Future snapshot cannot be trusted.
     assert not rows
     data["taken_at"] = midnight.isoformat()
-    [row] = job.weather_notices(data, midnight+timedelta(minutes=15))
+    assert not job.weather_notices(data, midnight+timedelta(minutes=15))
+    data["taken_at"] = (midnight-timedelta(hours=1)).isoformat()
+    [row] = job.weather_notices(data, midnight-timedelta(minutes=30))
     assert "Двойные доставки" in row.text
 
 def test_island_windows_and_shop():
     soon, shop = job.island_notices(island(),NOW)
     assert soon.key.endswith(":soon") and "15:07 МСК" in soon.text
     assert "10000 Love Charm" in shop.text and "&lt;unsafe&gt;" in shop.text
-    active = job.island_notices(island(-1,29),NOW,shop=False)
-    assert len(active)==1 and active[0].key.endswith(":active")
+    assert not job.island_notices(island(-1,29),NOW,shop=False)
+    assert not job.island_notices(island(0,30),NOW,shop=False)
     assert not job.island_notices(island(-6,24),NOW,shop=False)
     assert not job.island_notices(island(11,41),NOW,shop=False)
     assert not job.island_notices({**island(),"taken_at":stamp(-181)},NOW,shop=False)

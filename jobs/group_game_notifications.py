@@ -62,14 +62,9 @@ def time_text(value):
     return value.astimezone(MOSCOW).strftime("%d.%m, %H:%M МСК")
 
 
-def phase(start, end, now, advance, grace):
-    if start is None or end is None or end <= start or end <= now:
-        return None
-    if start - advance <= now < start:
-        return "soon"
-    if start <= now < min(end, start + grace):
-        return "active"
-    return None
+def upcoming(start, end, now, advance):
+    """Quiet mode: only send before the event; never catch up after it starts."""
+    return start is not None and end is not None and end > start and start - advance <= now < start
 
 
 def weather_notices(data, now):
@@ -97,17 +92,15 @@ def weather_notices(data, now):
         source = data.get("taken_at") if name in SPECIAL else data.get("weather_taken_at")
         if not fresh(source, now):
             continue
-        when = phase(start, end, now, timedelta(hours=2), timedelta(hours=2))
-        if not when:
+        if not upcoming(start, end, now, timedelta(hours=2)):
             continue
-        key = f"weather:{name}:{int(start.timestamp())}:{when}"
+        key = f"weather:{name}:{int(start.timestamp())}:soon"
         if key in seen:
             continue
         seen.add(key)
         title, detail = WEATHER[name]
-        heading = "Скоро: " if when == "soon" else "Началось: "
         scope = "\nПрогноз может отличаться в зависимости от острова." if name not in SPECIAL else ""
-        result.append(Notice(key, f"<b>{heading}{title}</b>\n\n{detail}\n"
+        result.append(Notice(key, f"<b>{title} — скоро!</b>\n\n{detail}\n"
                              f"Начало: {time_text(start)}\nДо: {time_text(end)}{scope}"))
     return result
 
@@ -158,14 +151,13 @@ def island_notices(data, now, *, openings=True, shop=True):
             if not isinstance(window, dict):
                 continue
             start, end = dt(window.get("opens_at")), dt(window.get("closes_at"))
-            when = phase(start, end, now, timedelta(minutes=10), timedelta(minutes=5))
-            if not when:
+            if not upcoming(start, end, now, timedelta(minutes=10)):
                 continue
-            key = f"love-island:opening:{int(start.timestamp())}:{when}"
+            key = f"love-island:opening:{int(start.timestamp())}:soon"
             if key in seen:
                 continue
             seen.add(key)
-            heading = "💗 Остров любви скоро откроется!" if when == "soon" else "💗 Остров любви открыт!"
+            heading = "💗 Остров любви скоро откроется!"
             result.append(Notice(key, f"<b>{heading}</b>\n\n"
                                  f"Открытие: {time_text(start)}\nЗакрытие: {time_text(end)}"))
     rotation = data.get("shop")
