@@ -50,6 +50,30 @@ def test_calendar_overlays_use_utc_day():
     [row] = job.weather_notices(data, midnight-timedelta(minutes=30))
     assert "Двойные доставки" in row.text
 
+def test_double_deliveries_twelve_hours_and_start_only():
+    start = NOW.replace(hour=0) + timedelta(days=1)
+    event = {"name":"doubleDelivery","starts_at":start.isoformat()}
+    def notices(offset):
+        now = start + timedelta(minutes=offset)
+        return job.weather_notices({"taken_at":now.isoformat(),"events":[event,event]},now)
+    assert not notices(-721)
+    [soon] = notices(-720)
+    assert soon.key.endswith(":soon") and "через 12 ч" in soon.text
+    assert "05:00" not in soon.text  # displayed in Moscow, not caller timezone
+    assert "03:00 МСК" in soon.text
+    assert notices(-1)[0].key == soon.key
+    [active] = notices(0)
+    assert active.key.endswith(":active") and "уже начались" in active.text
+    assert notices(9)[0].key == active.key
+    assert not notices(10)
+    assert not notices(1440)
+    assert soon.key != active.key
+    # Global overlays such as Full Moon keep the ordinary two-hour rule.
+    moon = {**event,"name":"fullMoon"}
+    assert not job.weather_notices({"taken_at":NOW.isoformat(),"events":[moon]},NOW)
+    stale = start-timedelta(hours=4)
+    assert not job.weather_notices({"taken_at":stale.isoformat(),"events":[event]},start)
+
 def test_island_windows_and_shop():
     soon, shop = job.island_notices(island(),NOW)
     assert soon.key.endswith(":soon") and "15:07 МСК" in soon.text and "через 7 мин" in soon.text

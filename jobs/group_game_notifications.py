@@ -122,15 +122,24 @@ def weather_notices(data, now):
         source = data.get("taken_at") if name in SPECIAL else data.get("weather_taken_at")
         if not fresh(source, now):
             continue
-        if not upcoming(start, end, now, timedelta(hours=2)):
+        advance = timedelta(hours=12 if name == "doubleDelivery" else 2)
+        if upcoming(start, end, now, advance):
+            suffix = "soon"
+            title_suffix = f"через {duration_text(start - now)}!" if name == "doubleDelivery" else "скоро!"
+        elif (name == "doubleDelivery" and start is not None and end is not None
+              and start <= now < min(end, start + timedelta(minutes=10))):
+            # One start alert, with a short retry window for a missed poll.
+            suffix = "active"
+            title_suffix = "уже начались!"
+        else:
             continue
-        key = f"weather:{name}:{int(start.timestamp())}:soon"
+        key = f"weather:{name}:{int(start.timestamp())}:{suffix}"
         if key in seen:
             continue
         seen.add(key)
         title, detail = WEATHER[name]
         scope = "\nПрогноз может отличаться в зависимости от острова." if name not in SPECIAL else ""
-        result.append(Notice(key, f"<b>{title} — скоро!</b>\n\n{detail}\n"
+        result.append(Notice(key, f"<b>{title} — {title_suffix}</b>\n\n{detail}\n"
                              f"Начало: {time_text(start)}\nДо: {time_text(end)}{scope}"))
     return result
 
