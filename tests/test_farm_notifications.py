@@ -545,17 +545,17 @@ async def test_real_bundled_smart_advice_uses_weekly_dedup():
     now=datetime(2026,12,30,12,tzinfo=timezone.utc)
     ms=int(now.timestamp()*1000)
     week=int(datetime(2026,12,28,tzinfo=timezone.utc).timestamp()*1000)
-    farm={"inventory":{"Doll":1},"bounties":{"requests":[{"id":"d1","name":"Pig Doll"},{"id":"d2","name":"Pig Doll"},{"id":"cow","name":"Cow","level":2}],"completed":[]},
+    farm={"inventory":{"Doll":1},"bounties":{"requests":[{"id":"d1","name":"Pig Doll"},{"id":"d2","name":"Pig Doll"},{"id":"cow","name":"Cow","level":2,"items":{"Duende Cap":6}},{"id":"coins","name":"Cow","level":15,"coins":1000},{"id":"sheep","name":"Sheep","level":2,"items":{"Duende Cap":6}}],"completed":[]},
           "craftingBox":{"queue":[{"id":"queue","type":"collectible","name":"Pig Doll","readyAt":ms+3600000}],"recipes":{}},
           "buildings":{"Crafting Box":[{"coordinates":{"x":1,"y":1},"readyAt":week}]},
-          "barn":{"animals":{"cow":{"type":"Cow","state":"idle","experience":180,"claimedExperience":180,"awakeAt":0}}}}
+          "barn":{"animals":{"cow":{"type":"Cow","state":"idle","experience":180,"claimedExperience":180,"awakeAt":0},"sheep":{"type":"Sheep","state":"idle","experience":7200,"claimedExperience":7200,"awakeAt":0}}}}
     snap={"id":62559,"farm":farm}
     rows=await job.project_routine(snap,now)
     events,_=job.get_events(rows,{"smart"},now)
     new,state=job.new_events(events,{})
     text=job.notification_text(62559,new,now,300)
     assert "Доска Поппи" in text and "Pig Doll ×1 уже в крафте" in text
-    assert "Корова" in text and "180 XP" in text
+    assert "Корова" in text and "180 XP" in text and "Овца" not in text and "ур. 15" not in text
     assert "smart" not in prefs.DEFAULT_CATEGORIES
     assert "Пампкин Пит" not in text
     assert job.new_events(events,state)[0]==[]
@@ -838,7 +838,6 @@ async def test_mixed_morning_notifications_separated_and_reserved_once(monkeypat
         ("fishing","fish","Рыбалка","Порыбачить",55,""),
         ("digging","dig","Раскопки","Копать",31,""),
         ("smart","poppy","Доска Поппи","План закрытия",12,"Осталось 12/27. Нужно Sizzle Doll ×1, проверь рецепт. Нужно Ember Doll ×1. Бонус: 100 тикетов."),
-        ("smart","chicken","Курица","Дождаться пробуждения",1,"Животное ур. 15 подходит для баунти ур. 14. До пробуждения около 5 ч; забери продукцию перед сдачей."),
         ("smart","cow","Корова","Дождаться пробуждения",1,"Животное ур. 14 подходит для баунти ур. 11. До пробуждения около 15 ч; забери продукцию перед сдачей."),
     ]
     routine=job.routine_rows([{"category":cat,"key":key,"label":label,"action":action,"count":count,"detail":detail,"at":MS-1000,"validUntil":MS+3600000} for cat,key,label,action,count,detail in raw],NOW)
@@ -858,12 +857,12 @@ async def test_mixed_morning_notifications_separated_and_reserved_once(monkeypat
     assert "Доска Поппи" not in quest_msg and "Рыбалка" not in quest_msg
     assert "Ежедневные дела" in daily and "55 попыток" in daily and "31 попытка" in daily and "Lumber Doll" in daily
     assert "Пампкин Пит" not in daily and "Умные подсказки" not in daily
-    assert "Умные подсказки" in smart and "Доска Поппи" in smart and "Баунти животных" in smart
-    assert "Курица: ур. 15 (нужен 14), проснётся примерно через 5 ч" in smart
+    assert "Умные подсказки" in smart and "Доска Поппи" in smart and "Коровы за билеты" in smart
+    assert "Курица" not in smart
     assert "Корова: ур. 14 (нужен 11)" in smart and smart.count("Забери продукцию перед сдачей.")==1
     assert all(not m.endswith(job.TRUNCATION_NOTICE) for m in (quest_msg,daily,smart))
     reservations=[c.args for c in conn.fetchval.await_args_list if "SET notified" in c.args[0]]
-    assert [len(r[3]) for r in reservations]==[1,5,8]
+    assert [len(r[3]) for r in reservations]==[1,5,7]
     assert reservations[-1][4]==NOW and reservations[0][4] is None
     await job.handle_row(conn,bot,record(**{**row,"notified":reservations[-1][3],"last_snapshot_at":NOW}),NOW+timedelta(seconds=15),1)
     assert bot.send_message.await_count==3

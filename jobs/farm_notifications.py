@@ -541,7 +541,7 @@ def _smart_sections(rows,captured,offset,escape,bold):
             else:line=_routine_line(row,captured,offset)
             lines.append("• "+escape(line))
         if remind:lines.append(escape("Забери продукцию перед сдачей."))
-        sections.append((bold("🐄 Баунти животных"),lines))
+        sections.append((bold("🐄 Коровы за билеты"),lines))
     if other:
         sections.append((bold("⏳ Другие задания"),["• "+escape(_routine_line(r,captured,offset)) for r in other]))
     if sections:
