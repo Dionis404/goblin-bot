@@ -54,7 +54,8 @@ def test_island_windows_and_shop():
     soon, shop = job.island_notices(island(),NOW)
     assert soon.key.endswith(":soon") and "15:07 МСК" in soon.text and "через 7 мин" in soon.text
     assert "Остров закрыт" in shop.text and "через 7 мин" in shop.text
-    assert "10000 Love Charm" in shop.text and "&lt;unsafe&gt;" in shop.text
+    assert "Pet Egg" not in shop.text and "10000 Love Charm" not in shop.text
+    assert "1500 Love Charm" in shop.text and "&lt;unsafe&gt;" in shop.text
     assert not job.island_notices(island(-1,29),NOW,shop=False)
     assert not job.island_notices(island(0,30),NOW,shop=False)
     assert not job.island_notices(island(-6,24),NOW,shop=False)
@@ -139,3 +140,9 @@ def test_shop_shows_open_and_next_window_without_extra_notice():
     [shop] = job.island_notices({**island(),"windows":[]},NOW)
     assert "неизвестно" in shop.text
     assert job.duration_text(timedelta(seconds=1))=="1 мин"
+
+
+def test_permanent_pet_egg_omitted_from_rotating_shop():
+    data=island()
+    data["shop"]["items"]=[{"name":"Pet Egg","cost":{"items":{"Love Charm":10000}}}]
+    assert not job.island_notices(data,NOW,openings=False)

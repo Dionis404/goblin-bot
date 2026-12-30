@@ -152,7 +152,7 @@ def shop_lines(items):
         if not isinstance(item, dict) or not isinstance(item.get("name"), str):
             continue
         name = item["name"].strip()[:100]
-        if not name or not isinstance(item.get("cost"), dict):
+        if not name or name == "Pet Egg" or not isinstance(item.get("cost"), dict):
             continue
         cost = item["cost"]
         parts = []
