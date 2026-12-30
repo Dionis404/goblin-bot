@@ -44,6 +44,7 @@ SPECIAL = {"doubleDelivery", "fullMoon"}
 class Notice:
     key: str
     text: str
+    compact: str | None = None
 
 
 def dt(raw):
@@ -180,15 +181,22 @@ def island_notices(data, now, *, openings=True, shop=True):
             if not isinstance(window, dict):
                 continue
             start, end = dt(window.get("opens_at")), dt(window.get("closes_at"))
-            if not upcoming(start, end, now, timedelta(minutes=10)):
+            if upcoming(start, end, now, timedelta(minutes=10)):
+                suffix = "soon"
+                heading = f"💗 Остров любви откроется через {duration_text(start - now)}!"
+                text = f"<b>{heading}</b>\n\nОткрытие: {time_text(start)}\nЗакрытие: {time_text(end)}"
+            elif start is not None and end is not None and start <= now < min(end, start + timedelta(minutes=2)):
+                # One short opening alert; tolerate one polling interval/retry,
+                # never announce an island that has been open for a long time.
+                suffix = "active"
+                text = f"<b>💗 Остров любви открыт!</b>\n\nУспей до {time_text(end)}."
+            else:
                 continue
-            key = f"love-island:opening:{int(start.timestamp())}:soon"
+            key = f"love-island:opening:{int(start.timestamp())}:{suffix}"
             if key in seen:
                 continue
             seen.add(key)
-            heading = f"💗 Остров любви откроется через {duration_text(start - now)}!"
-            result.append(Notice(key, f"<b>{heading}</b>\n\n"
-                                 f"Открытие: {time_text(start)}\nЗакрытие: {time_text(end)}"))
+            result.append(Notice(key, text))
     rotation = data.get("shop")
     if shop and isinstance(rotation, dict) and rotation.get("date") == now.date().isoformat():
         captured = dt(rotation.get("taken_at"))
@@ -196,13 +204,14 @@ def island_notices(data, now, *, openings=True, shop=True):
             lines = shop_lines(rotation.get("items"))
             if lines:
                 # The rotation is valid for this UTC date; no historic catch-up.
-                text = "<b>🛍 Остров любви: витрина дня</b>\n\n" + island_status(data, now) + "\n\n"
+                compact = "<b>🛍 Витрина дня</b>\n"
                 for line in lines:
-                    if len(text) + len(line) > 3500:
-                        text += "\n• Остальные товары смотри в игре."
+                    if len(compact) + len(line) > 3150:
+                        compact += "\n• Остальные товары смотри в игре."
                         break
-                    text += line + "\n"
-                result.append(Notice(f"love-island:shop:{rotation['date']}", text.rstrip()))
+                    compact += line + "\n"
+                text = "<b>🛍 Остров любви: витрина дня</b>\n\n" + island_status(data, now) + "\n\n" + compact.split("\n", 1)[1]
+                result.append(Notice(f"love-island:shop:{rotation['date']}", text.rstrip(), compact.rstrip()))
     return result
 
 
@@ -212,29 +221,39 @@ def target():
     return config.REPOST_CHAT_ID, config.REPOST_SUNFLOWERLAND_TOPIC_ID
 
 
-async def deliver(bot, notice, destination, setting_key):
-    # Include the destination in the durable key, and reserve only if the
-    # administrator's switch is still on at the point of sending.
+def delivery_key(destination, notice_key):
     chat, topic = destination
-    token = hashlib.sha256(f"{chat}:{topic}:{notice.key}".encode()).hexdigest()
-    key = f"group_game_notice:{token}"
+    token = hashlib.sha256(f"{chat}:{topic}:{notice_key}".encode()).hexdigest()
+    return f"group_game_notice:{token}"
+
+
+def message_key(destination, notice_key):
+    return delivery_key(destination, notice_key).replace("group_game_notice:", "group_game_message:", 1)
+
+
+async def deliver(bot, notice, destination, setting_key, extra=None):
+    # Every opening notice gets the rotation. Only the specific notice is
+    # deduplicated; a previously announced rotation cannot suppress its list.
+    chat, topic = destination
+    key = delivery_key(destination, notice.key)
     pool = await db.get_pool()
     reserved = await pool.fetchval(
         """INSERT INTO bot_settings (key, value)
            SELECT $1, 'reserved' WHERE EXISTS (
-               SELECT 1 FROM bot_settings WHERE key = $2 AND value = 'true'
-           )
-           ON CONFLICT (key) DO NOTHING RETURNING key""", key, setting_key)
+               SELECT 1 FROM bot_settings WHERE key=$2 AND value='true'
+           ) ON CONFLICT (key) DO NOTHING RETURNING key""", key, setting_key)
     if not reserved:
         return False
+    text = notice.text
+    if extra:
+        text += "\n\n" + (extra.compact or extra.text)
     try:
-        await bot.send_message(chat, notice.text, message_thread_id=topic)
+        sent = await bot.send_message(chat, text, message_thread_id=topic)
     except TelegramRetryAfter as exc:
         await pool.execute("DELETE FROM bot_settings WHERE key=$1 AND value='reserved'", key)
         log.warning("Group game notice rate limited (%s); retry after %s seconds", notice.key, exc.retry_after)
         raise
     except (TelegramBadRequest, TelegramForbiddenError):
-        # Definitive rejection means nothing was delivered; retry a valid window.
         await pool.execute("DELETE FROM bot_settings WHERE key=$1 AND value='reserved'", key)
         log.warning("Group game notice rejected (%s); will retry", notice.key)
         return False
@@ -243,7 +262,50 @@ async def deliver(bot, notice, destination, setting_key):
         # reservation instead of sending duplicates after a restart.
         log.exception("Group game notice delivery uncertain (%s)", notice.key)
         return False
-    await pool.execute("UPDATE bot_settings SET value='sent', updated_at=now() WHERE key=$1", key)
+    message_id = getattr(sent, "message_id", None)
+    if notice.key.startswith("love-island:opening:") and notice.key.endswith(":soon") and type(message_id) is int and message_id>0:
+        # Persist only the bot's own returned message ID. The destination and
+        # exact event timestamp form the key; never guess IDs or delete others.
+        await pool.execute(
+            """WITH confirmed AS (
+                UPDATE bot_settings SET value='sent',updated_at=now() WHERE key=$1 RETURNING key
+            ) INSERT INTO bot_settings(key,value)
+              SELECT $2,$3 FROM confirmed
+              ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()""",
+            key, message_key(destination, notice.key), str(message_id))
+    else:
+        await pool.execute("UPDATE bot_settings SET value='sent',updated_at=now() WHERE key=$1", key)
+    if extra and extra.key.startswith("love-island:shop:"):
+        # A delivery indicator for the day's rotation, not a gate on sending.
+        await bot_settings.set_str(delivery_key(destination,extra.key),"sent")
+    return True
+
+
+async def cleanup_superseded(bot, destination, start):
+    """Delete the matching warning only once the opening was confirmed sent."""
+    prefix = f"love-island:opening:{int(start.timestamp())}"
+    earlier = message_key(destination,prefix+":soon")
+    active = delivery_key(destination,prefix+":active")
+    pool = await db.get_pool()
+    raw = await pool.fetchval(
+        """SELECT value FROM bot_settings WHERE key=$1 AND EXISTS(
+            SELECT 1 FROM bot_settings WHERE key=$2 AND value='sent'
+        )""",earlier,active)
+    if not isinstance(raw,str) or not raw.isdigit() or int(raw)<=0:
+        return False
+    try:
+        await bot.delete_message(chat_id=destination[0],message_id=int(raw))
+    except TelegramRetryAfter:
+        raise
+    except TelegramBadRequest as exc:
+        # A moderator may already have removed this exact bot message.
+        if "message to delete not found" not in str(exc).lower():
+            log.warning("Unable to remove previous island warning (%s)",prefix)
+            return False
+    except Exception:
+        log.exception("Unable to remove previous island warning (%s)",prefix)
+        return False
+    await pool.execute("UPDATE bot_settings SET value='deleted',updated_at=now() WHERE key=$1 AND value=$2",earlier,raw)
     return True
 
 
@@ -269,11 +331,31 @@ async def run_once(bot, client, now):
             raise
         except Exception:
             log.exception("Group weather unavailable")
-    if island or shop:
+    if island:
         try:
             data = await fetch(client, "/sfl/love-island/current")
-            for notice in island_notices(data, now, openings=island, shop=shop):
-                await deliver(bot, notice, destination, SHOP_KEY if notice.key.startswith("love-island:shop:") else ISLAND_KEY)
+            notices = island_notices(data, now, openings=True, shop=shop)
+            rotation = next((n for n in notices if n.key.startswith("love-island:shop:")), None)
+            for notice in notices:
+                if not notice.key.startswith("love-island:opening:"):
+                    continue
+                # Both the warning and opening carry the current rotation.
+                # Never attach the previous UTC day's inventory after midnight.
+                start = datetime.fromtimestamp(int(notice.key.split(":")[2]), timezone.utc)
+                extra = rotation if start.date() == now.date() else None
+                if shop and extra is None:
+                    notice = Notice(notice.key,notice.text+"\n\nВитрина пока не обновилась.")
+                await deliver(bot, notice, destination, ISLAND_KEY, extra=extra)
+            # Retry a failed cleanup during the open window without repeating
+            # the opening announcement. No deletions outside this exact event.
+            windows = data.get("windows") if isinstance(data,dict) and fresh(data.get("taken_at"),now) else None
+            if isinstance(windows,list):
+                for window in windows:
+                    if not isinstance(window,dict):
+                        continue
+                    start,end=dt(window.get("opens_at")),dt(window.get("closes_at"))
+                    if start is not None and end is not None and start<=now<end:
+                        await cleanup_superseded(bot,destination,start)
         except TelegramRetryAfter:
             raise
         except Exception:
